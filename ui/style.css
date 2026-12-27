@@ -1013,8 +1013,27 @@ main {
 }
 #modes {
   position: relative;
-  width: 45%;
+  width: 32%;
 }
+#smart {
+  gap: 4px;
+  padding: 0 5px;
+  height: 41px;
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid var(--edge);
+  background: var(--card);
+  color: var(--mute);
+  border-radius: 11px;
+}
+#smart .icon { width: 16px; height: 16px; }
+#smart[aria-pressed="true"] {
+  color: var(--active);
+  background: var(--button);
+  border-color: var(--button);
+}
+#smart[aria-pressed="true"] .icon { fill: currentColor; }
 #mode,
 #ping {
   height: 41px;
@@ -1170,6 +1189,17 @@ main {
   .actions {
     margin: 0;
     flex: none;
+    gap: 6px;
+  }
+  .actions:has(#modes[hidden]) #smart,
+  .actions:has(#modes[hidden]) #ping {
+    flex-direction: column;
+    gap: 3px;
+    min-width: 52px;
+    height: 56px;
+    font-size: 11px;
+    padding: 0 7px;
+    border-radius: 14px;
   }
   .actions:has(#modes:not([hidden])) {
     width: 100%;

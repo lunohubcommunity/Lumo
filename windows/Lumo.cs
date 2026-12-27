@@ -51,7 +51,7 @@ class Lumo:Form {
   }
  }
  Lumo(){
-  Text="Lumo 1.1";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="Lumo 1.2";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(20,22,27);
   StartPosition=FormStartPosition.CenterScreen;
   double ratio;
@@ -141,11 +141,11 @@ class Lumo:Form {
   if(r.port<1024||r.port>65535)throw new Exception("Проверьте локальный порт");
   var test=new TcpListener(IPAddress.Loopback,r.port);
   try{test.ExclusiveAddressUse=true;test.Start();}catch{throw new Exception("Порт занят. Выберите другой в настройках.");}finally{test.Stop();}
-  var si=new ProcessStartInfo(Path.Combine(Root,"LumoHost.exe")){UseShellExecute=false,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardInput=true,WorkingDirectory=Root};
+  var si=new ProcessStartInfo(Path.Combine(Root,"LumoHost.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,WorkingDirectory=Root};
   var p=new Process{StartInfo=si,EnableRaisingEvents=true};
   p.Exited+=(s,e)=>{
    if(!closing&&IsHandleCreated)try{BeginInvoke((Action)delegate{
-    if(proc!=p||connecting)return;
+    if(proc!=p||connecting||r.mode=="probe")return;
     Stop();Send(new{state="off",error="Ядро Xray завершило работу"});
    });}catch{}
   };
@@ -160,9 +160,22 @@ class Lumo:Form {
     try{using(var t=new TcpClient()){await t.ConnectAsync(IPAddress.Loopback,r.port);ready=true;}break;}catch(SocketException){}
    }
    if(!ready||p!=proc||p.HasExited)throw new Exception("Xray не запустился. Проверьте ключ, порт и права для TUN.");
+   if(r.mode=="probe")return;
    if(r.mode=="proxy"&&r.system)Apply(r.port);
    since=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();connecting=false;Send(State());
-  }catch{Stop();throw;}
+  }catch{if(proc==p)Stop();throw;}
+ }
+ // A probe only binds the local proxy. It must never change the system proxy or TUN.
+ async Task<int> Probe(Request r){
+  if(proc!=null)return -1;
+  r.mode="probe";r.system=false;
+  await Start(r);
+  var owner=proc;
+  try{
+   var result=await Task.Run(()=>(int)Fetch(r,true));
+   return owner==proc&&!owner.HasExited?result:-1;
+  }catch{return -1;}
+  finally{if(proc==owner)Stop();}
  }
  static int Ping(string host,int port){
   using(var c=new TcpClient()){
@@ -195,14 +208,16 @@ class Lumo:Form {
  }
  static object Fetch(Request r,bool check){
   Uri u;
-  if(!Uri.TryCreate(check?"https://www.gstatic.com/generate_204":r.url,UriKind.Absolute,out u)||u.Scheme!="https"||!String.IsNullOrEmpty(u.UserInfo))throw new Exception("Нужна ссылка HTTPS");
+  string site=r.value=="secondary"?"https://cp.cloudflare.com/generate_204":"https://www.gstatic.com/generate_204";
+  if(!Uri.TryCreate(check?site:r.url,UriKind.Absolute,out u)||u.Scheme!="https"||!String.IsNullOrEmpty(u.UserInfo))throw new Exception("Нужна ссылка HTTPS");
   var sw=Stopwatch.StartNew();
   var origin=u.GetLeftPart(UriPartial.Authority);
   try{
    for(int i=0;i<5;i++){
     var req=(HttpWebRequest)WebRequest.Create(u);
-    req.AllowAutoRedirect=false;req.Timeout=check?9000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
-    req.UserAgent="Lumo/1.1 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    req.AllowAutoRedirect=false;req.Timeout=check?7000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
+    req.UserAgent="Lumo/1.2 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    if(r.mode=="probe")req.Timeout=req.ReadWriteTimeout=5500;
     if(!check&&u.GetLeftPart(UriPartial.Authority)==origin)SubscriptionHeaders(req);
     req.Proxy=check?new WebProxy("http://127.0.0.1:"+r.port,false):null;
     using(var res=(HttpWebResponse)req.GetResponse()){
@@ -242,7 +257,14 @@ class Lumo:Form {
     case "copy":Clipboard.SetText(r.value);break;
     case "fetch":result=await Task.Run(()=>Fetch(r,false));break;
     case "test":result=await Task.Run(()=>Fetch(r,true));break;
+    case "proxyStatus":
+     using(var k=Registry.CurrentUser.OpenSubKey(Key)){
+      var server="127.0.0.1:"+r.port;
+      result=k!=null&&Convert.ToInt32(k.GetValue("ProxyEnable",0))!=0&&server.Equals(k.GetValue("ProxyServer"));
+     }
+     break;
     case "ping":result=await Task.Run(()=>Ping(r.host,r.port));break;
+    case "probe":result=await Probe(r);break;
     case "start":await Start(r);break;
     case "stop":Stop();Send(State());break;
     case "status":result=State();break;

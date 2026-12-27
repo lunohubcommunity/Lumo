@@ -23,6 +23,7 @@
 ```powershell
 node tests/validate.js .build/Lumo/xray.exe
 node tests/hwid.js
+node tests/select.js
 node tests/traffic.js .build/Lumo
 ```
 

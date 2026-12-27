@@ -9,6 +9,8 @@ let seq = 0,
   noticeTimer,
   filterStar = false,
   checking = false,
+  selecting = null,
+  switching = false,
   lastCheck = '',
   pending = false;
 const defaultOpts = {
@@ -21,12 +23,16 @@ const defaultOpts = {
   bypass: '',
   dns: '1.1.1.1',
   auto: false,
+  smart: false,
+  doh: true,
+  monitor: true,
   sort: 'default',
   system: true,
 };
 let db = { groups: [], chosen: '', opts: { ...defaultOpts } },
   logs = [],
   pings = {},
+  failedTests = new Set(),
   collapsed = new Set(),
   saving = Promise.resolve();
 const nodes = () => db.groups.flatMap((g) => g.nodes);
@@ -80,8 +86,11 @@ function receive(m) {
     since = m.since || 0;
     if (before !== st) {
       lastCheck = '';
+      checkSerial++;
+      checking = false;
       log(st === 'on' ? 'Ядро запущено' : st === 'busy' ? 'Запуск подключения' : 'Отключено');
       if (st === 'on') runCheck(true);
+      drawList();
     }
     if (m.error) fail(Error(m.error));
     drawControl();
@@ -163,16 +172,22 @@ function drawControl() {
   const p = current(),
     busy = st === 'busy',
     on = st === 'on';
-  $('dial').className = st;
-  $('power').disabled = busy || (!on && (pending || checking));
-  $('power').setAttribute('aria-label', on ? 'Отключить' : 'Подключить');
-  $('status').textContent = busy
+  $('dial').className = selecting ? 'busy' : st;
+  $('power').disabled = switching || (selecting ? selecting.cancel : busy || (!on && (pending || checking)));
+  $('power').setAttribute('aria-label', selecting ? 'Отменить автоподбор' : on ? 'Отключить' : 'Подключить');
+  $('status').textContent = switching ? 'Смена сервера…' : selecting ? selecting.text : busy
     ? 'Подключение'
     : on
       ? lastCheck === 'error'
         ? 'Нет ответа'
+        : lastCheck === 'partial'
+          ? 'Частичный доступ'
+          : lastCheck === 'proxy'
+            ? 'Прокси изменён'
         : lastCheck === 'ok'
-          ? 'Подключено'
+          ? !android && db.opts.mode === 'proxy'
+            ? db.opts.system ? 'Системный прокси' : 'Локальный прокси'
+            : 'Подключено'
           : 'Проверка связи'
       : 'Отключено';
   $('selected').innerHTML =
@@ -183,11 +198,17 @@ function drawControl() {
     (p ? sub(p) : 'Добавьте подписку или ключ') +
     '</small></span>' +
     ico('chevron-right');
-  $('pingLabel').textContent = on ? (checking ? 'Проверяем…' : 'Проверить связь') : 'Тест пинга';
-  $('ping').disabled = !p || busy || checking || pending;
+  $('pingLabel').textContent = checking ? 'Проверка' : on ? 'Связь' : 'Пинг';
+  $('ping').disabled = !p || busy || checking || pending || !!selecting;
+  const canSwitch = on && db.groups.some(g => g.nodes.includes(p) && g.nodes.length > 1);
+  $('smart').lastElementChild.textContent = canSwitch ? 'Сменить' : 'Авто';
+  $('smart').title = canSwitch ? 'Подобрать другой сервер' : 'Автоподбор в текущей группе';
+  $('smart').setAttribute('aria-label', $('smart').title);
+  $('smart').setAttribute('aria-pressed', String(!canSwitch && !!db.opts.smart));
+  $('smart').disabled = switching || (st !== 'off' && !canSwitch) || !!selecting || pending || (!on && checking);
   $('mode').value = db.opts.mode;
-  $('mode').disabled = st !== 'off';
-  $('power').classList.toggle('failed', on && lastCheck === 'error');
+  $('mode').disabled = st !== 'off' || !!selecting;
+  $('power').classList.toggle('failed', on && ['error','partial','proxy'].includes(lastCheck));
   tick();
 }
 function groupInfo(g) {
@@ -206,7 +227,7 @@ function groupInfo(g) {
 }
 function drawList() {
   const q = $('query').value.trim().toLowerCase();
-  $('pingAll').disabled = !nodes().length || pending || checking;
+  $('pingAll').disabled = !nodes().length || pending || checking || !!selecting || st !== 'off';
   $('sort').style.color = db.opts.sort === 'default' ? '' : 'var(--blue)';
   $('count').textContent = nodes().length || '';
   $('sort').classList.toggle('spin', pending);
@@ -244,7 +265,7 @@ function drawList() {
         (pending ? 'Обновляем…' : 'Обновить подписку') + '</button></div>';
     if (!fold)
       for (const p of ps) {
-        const t = pings[p.id],
+        const t = failedTests.has(p.id) ? -2 : pings[p.id],
           sel = p.id === db.chosen;
         html +=
           '<div class="row server ' +
@@ -261,9 +282,9 @@ function drawList() {
           '</b></span><small class="ell">' +
           sub(p) +
           '</small></span><span class="signal ' +
-          (t > 0 && t < 300 ? 'ok' : t === -1 ? 'bad' : '') +
+          (t > 0 && t < 300 ? 'ok' : t < 0 ? 'bad' : '') +
           '">' +
-          (t > 0 ? t + ' мс' : t === -1 ? 'Тайм-аут' : t === 0 ? '…' : sel ? ico('check') : '') +
+          (t > 0 ? t + ' мс' : t === -2 ? 'Нет связи' : t === -1 ? 'Тайм-аут' : t === 0 ? '…' : sel ? ico('check') : '') +
           '</span></button><button class="more" data-act="node" aria-label="Действия с сервером">' +
           ico('chevron-right') +
           '</button></div>';
@@ -375,6 +396,7 @@ function confirmDel(t, f) {
   );
 }
 function ensureIdle() {
+  if (selecting || switching) throw Error('Дождитесь окончания автоподбора');
   if (pending) throw Error('Дождитесь обновления подписок');
   if (st !== 'off') throw Error('Сначала отключите соединение');
 }
@@ -478,6 +500,7 @@ function normalize(s) {
   return x;
 }
 async function importText(s, alias, onlyURL = false) {
+  if (selecting) throw Error('Идёт автоподбор');
   s = normalize(s);
   if (/^https:\/\//i.test(s) && !s.includes('\n')) {
     const u = new URL(s);
@@ -518,7 +541,7 @@ function resetSearch() {
   drawList();
 }
 async function refresh(groups) {
-  if (pending) return false;
+  if (pending || selecting || switching) return false;
   if (st !== 'off' && groups.some((g) => g.nodes.includes(current()))) {
     notify('Отключитесь для обновления активной подписки');
     return false;
@@ -712,7 +735,7 @@ function nodeMenu(g, p) {
 }
 
 function autoUpdate() {
-  if (!db.opts.auto || pending || st !== 'off' || document.hidden) return;
+  if (!db.opts.auto || pending || selecting || st !== 'off' || document.hidden) return;
   const gs = db.groups.filter(
     (g) => g.url && Date.now() - g.time >= 43200000 && (!g.tried || Date.now() - g.tried > 3600000),
   );
@@ -734,6 +757,7 @@ function settings() {
           field('domains', 'Домены напрямую', db.opts.bypass, 'example.org, example.net', 'area') +
             '<div class="menu" style="margin-top:12px">' +
             check('lan', 'Локальная сеть напрямую', db.opts.lan) +
+            check('doh', 'DNS через HTTPS для 1.1.1.1 в VPN и TUN', db.opts.doh) +
             '</div>' +
             field('dns', 'DNS для TUN (IPv4)', db.opts.dns) +
             '<p>По умолчанию трафик идёт через выбранный сервер. Исключения по доменам работают для распознанных адресов HTTP, TLS и QUIC.</p>',
@@ -751,7 +775,7 @@ function settings() {
                 .every((s) => /^[a-z0-9.-]+$/i.test(s))
             )
               throw Error('Введите домены без https:// и путей');
-            Object.assign(db.opts, { dns, bypass, lan: $('lan').checked });
+            Object.assign(db.opts, { dns, bypass, lan: $('lan').checked, doh: $('doh').checked });
             hide();
             change();
           },
@@ -796,7 +820,8 @@ function settings() {
             (!android
               ? check('system', 'Использовать системный прокси в режиме Proxy', db.opts.system)
               : '') +
-            check('auto', 'Автообновление каждые 12 ч при открытом приложении', db.opts.auto) +
+            check('auto', 'Автообновление подписок каждые 12 ч', db.opts.auto) +
+            check('monitor', 'Проверять связь каждые 45 с при открытом приложении', db.opts.monitor) +
             '</div>' +
             '<p>Локальный прокси доступен по адресу 127.0.0.1. ' +
             (android
@@ -812,6 +837,7 @@ function settings() {
               port,
               system: !android && $('system').checked,
               auto: $('auto').checked,
+              monitor: $('monitor').checked,
             });
             hide();
             change();
@@ -824,9 +850,10 @@ function settings() {
   ]);
 }
 async function ping(ps) {
-  ps = ps.filter((p) => p.type !== 'hysteria');
+  if (selecting || st !== 'off') return;
+  ps = ps.filter((p) => p.type !== 'hysteria' && p.net !== 'kcp');
   if (!ps.length) {
-    notify('Тест TCP для Hysteria 2 недоступен');
+    notify('Для этих серверов тест TCP недоступен. Используйте «Авто».');
     return;
   }
   if (checking || pending || !ps.length) return;
@@ -838,6 +865,7 @@ async function ping(ps) {
   const worker = async () => {
     while (index < ps.length) {
       const p = ps[index++];
+      failedTests.delete(p.id);
       pings[p.id] = 0;
       try {
         const t = await call('ping', { host: p.host, port: p.port });
@@ -866,28 +894,87 @@ async function ping(ps) {
     drawControl();
   }
 }
+let checkSerial = 0, lastTestAt = 0;
+function monitorConnection() {
+  if (db.opts.monitor && st === 'on' && !document.hidden && !checking && !selecting &&
+      Date.now() - lastTestAt >= 44000) runCheck(true);
+}
+setInterval(monitorConnection, 15000);
+document.addEventListener('visibilitychange', monitorConnection);
 async function runCheck(auto) {
+  const serial = ++checkSerial, previous = lastCheck;
+  lastTestAt = Date.now();
   const start = since;
   checking = true;
   drawControl();
   try {
-    const t = await call('test', { port: db.opts.port });
-    if (st !== 'on' || since !== start) return;
-    lastCheck = 'ok';
-    const txt = 'Соединение работает · ' + t + ' мс';
-    log(txt);
-    if (!auto) notify(txt);
-  } catch (e) {
-    if (st === 'on' && since === start) {
-      lastCheck = 'error';
-      fail(e);
-    }
+    const port = db.opts.port;
+    const proxy = !android && db.opts.mode === 'proxy' && db.opts.system;
+    const [a, b, owned] = await Promise.all([
+      call('test', {port}).catch(() => -1),
+      call('test', {port, value: 'secondary'}).catch(() => -1),
+      proxy ? call('proxyStatus', {port}).catch(() => false) : true,
+    ]);
+    if (serial !== checkSerial || st !== 'on' || since !== start) return;
+    const times = [a,b].filter(t => t > 0);
+    lastCheck = !owned ? 'proxy' : times.length === 2 ? 'ok' : times.length ? 'partial' : 'error';
+    if (times.length) failedTests.delete(db.chosen);
+    else failedTests.add(db.chosen);
+    drawList();
+    const txt = !owned ? 'Системный прокси изменён. Проверьте другой VPN и переподключитесь.'
+      : times.length === 0 ? 'Оба теста без ответа. Проверьте сеть или выберите другой сервер.'
+      : (times.length === 1 ? 'Ответил один из двух адресов' : 'Оба адреса доступны') +
+        ' · ' + times.join(' / ') + ' мс';
+    if (!auto || previous !== lastCheck) log(txt);
+    if (!auto || (lastCheck !== 'ok' && previous !== lastCheck)) notify(txt);
   } finally {
-    checking = false;
-    drawControl();
+    if (serial === checkSerial) {
+      checking = false;
+      drawControl();
+    }
   }
 }
-async function toggle() {
+async function chooseBest(p, skipId) {
+  const group = db.groups.find(g => g.nodes.includes(p));
+  const job = { text: 'Автоподбор…', cancel: false };
+  selecting = job;
+  redraw();
+  try {
+    const found = await selectServer(group.nodes.filter(node => node.id !== skipId), {
+      cancelled: () => job.cancel || st !== 'off',
+      ping: node => call('ping', { host: node.host, port: node.port }),
+      result: (node, t) => { pings[node.id] = t; },
+      failed: node => failedTests.add(node.id),
+      progress: text => { job.text = text; drawControl(); },
+      probe: node => {
+        drawList();
+        return call('probe', {
+          value: JSON.stringify(Core.config(node, {port: db.opts.port})),
+          port: db.opts.port,
+        });
+      },
+    });
+    if (job.cancel || !found || st !== 'off') return;
+    failedTests.delete(found.candidate.id);
+    db.chosen = found.candidate.id;
+    resetSearch();
+    persist();
+    log('Автоподбор · проверка через сервер за ' + found.ms + ' мс');
+    return found.candidate;
+  } finally {
+    selecting = null;
+    redraw();
+  }
+}
+async function toggle(skipId) {
+  if (switching) return;
+  if (selecting) {
+    selecting.cancel = true;
+    selecting.text = 'Отмена…';
+    drawControl();
+    if (!android) await call('stop').catch(fail);
+    return;
+  }
   if (st === 'busy' || (st !== 'on' && (pending || checking))) return;
   if (st === 'on') {
     try {
@@ -897,12 +984,17 @@ async function toggle() {
     }
     return;
   }
-  const p = current();
+  let p = current();
   if (!p) {
-    addMenu();
+    if (db.groups.some(g => g.deviceMessage)) notify('Сначала обновите подписку');
+    else addMenu();
     return;
   }
   try {
+    if (db.opts.smart) {
+      p = await chooseBest(p, skipId);
+      if (!p) return;
+    }
     const conf = Core.config(p, { ...db.opts, android });
     st = 'busy';
     drawControl();
@@ -938,11 +1030,13 @@ $('items').onclick = (e) => {
       drawList();
       break;
     case 'select':
+      if (selecting || switching) return notify('Сначала отмените автоподбор');
       if (st !== 'off') {
         notify('Отключитесь для смены сервера');
         return;
       }
       db.chosen = p.id;
+      db.opts.smart = false;
       change();
       break;
     case 'node':
@@ -959,7 +1053,36 @@ $('items').onclick = (e) => {
       break;
   }
 };
-$('power').onclick = toggle;
+$('power').onclick = () => toggle();
+$('smart').onclick = () => {
+  if (st === 'on') {
+    const skipId = db.chosen, session = since;
+    form('Сменить сервер?', '<p>Текущее соединение прервётся. До подключения другого сервера трафик может идти напрямую. Lumo проверит другие серверы этой группы и включит режим «Авто».</p>', async () => {
+      if (st !== 'on' || session !== since || switching) return hide();
+      hide();
+      switching = true;
+      drawControl();
+      try {
+        await call('stop');
+        for (let n = 0; n < 80 && st !== 'off'; n++)
+          await new Promise(resolve => setTimeout(resolve, 100));
+        if (st !== 'off') throw Error('Не удалось завершить текущее подключение');
+      } finally {
+        switching = false;
+        drawControl();
+      }
+      db.opts.smart = true;
+      change();
+      await toggle(skipId);
+    }, 'Отключиться и подобрать другой');
+    return;
+  }
+  db.opts.smart = !db.opts.smart;
+  change();
+  notify(db.opts.smart
+    ? 'Автоподбор в текущей группе включён. Нажмите кнопку подключения.'
+    : 'Включён ручной выбор сервера');
+};
 $('query').oninput = drawList;
 $('add').onclick = addMenu;
 $('prefs').onclick = settings;
@@ -1128,11 +1251,11 @@ function eventsDialog() {
 }
 function aboutDialog() {
   dialog(
-    'Lumo 1.1',
+    'Lumo 1.2',
     '<p>Клиент Xray 26.12.22 для ' +
       (android ? 'Android' : 'Windows x64') +
       '. Для подписок Lumo передаёт провайдеру модель, ОС и отдельный HWID для его домена. Исходный системный идентификатор остаётся на устройстве' +
-      '. Серверы и подписки добавляет пользователь.</p><p>Тест пинга измеряет время TCP-соединения с портом сервера. После запуска ядра Lumo проверяет доступ через прокси запросом к https://www.gstatic.com/generate_204. Отсутствие ответа может означать, что тестовый адрес недоступен.</p><p>Профили хранятся на устройстве. Не передавайте ключи или QR-коды посторонним.</p><p>Компоненты Xray-core, AndroidLibXrayLite, WebView2, Lucide, flag-icons, ZXing, jsQR, QR Code Generator. Тексты лицензий входят в комплект.</p>',
+      '. Серверы и подписки добавляет пользователь.</p><p>Тест пинга измеряет время TCP-соединения с портом сервера. При подключении Lumo проверяет HTTPS через прокси на www.gstatic.com и cp.cloudflare.com. Проверка повторяется каждые 45 секунд, пока окно открыто. Её можно отключить в параметрах подключения. Тест не проверяет трафик других приложений.</p><p>Профили хранятся на устройстве. Не передавайте ключи или QR-коды посторонним.</p><p>Компоненты Xray-core, AndroidLibXrayLite, WebView2, Lucide, flag-icons, ZXing, jsQR, QR Code Generator. Тексты лицензий входят в комплект.</p>',
   );
 }
 
@@ -1190,6 +1313,7 @@ $('sort').onclick = () =>
             .sort((x, y) => pings[x.id] - pings[y.id])[0];
           if (best && st === 'off') {
             db.chosen = best.id;
+            db.opts.smart = false;
             resetSearch();
             change();
             notify('Выбран сервер с пингом ' + pings[best.id] + ' мс');

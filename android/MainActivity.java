@@ -106,6 +106,16 @@ public final class MainActivity extends Activity {
         else reply(r,load(),null);
        }catch(Exception e){reply(r,null,"Не удалось открыть хранилище профилей");}
       });break;
+     case "probe":
+      pool.execute(()->{
+       try{
+        if(!"off".equals(Tunnel.state)){reply(r,-1,null);return;}
+        go.Seq.setContext(getApplicationContext());
+        libv2ray.Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(),"");
+        long delay=libv2ray.Libv2ray.measureOutboundDelay(r.getString("value"),"https://www.gstatic.com/generate_204");
+        reply(r,delay<0?-1:Math.max(1,delay),null);
+       }catch(Throwable e){reply(r,-1,null);}
+      });break;
      case "ping":case "test":case "fetch":
       pool.execute(()->{
        try{
@@ -200,7 +210,8 @@ public final class MainActivity extends Activity {
   return "true".equalsIgnoreCase(value)||"1".equals(value);
  }
  Object download(JSONObject r,boolean check)throws Exception{
-  URL url=new URL(check?"https://www.gstatic.com/generate_204":r.getString("url"));
+  String site="secondary".equals(r.optString("value",""))?"https://cp.cloudflare.com/generate_204":"https://www.gstatic.com/generate_204";
+  URL url=new URL(check?site:r.getString("url"));
   String origin=url.getAuthority();
   long start=SystemClock.elapsedRealtime();
   for(int n=0;n<5;n++){
@@ -209,9 +220,9 @@ public final class MainActivity extends Activity {
    HttpURLConnection c=(HttpURLConnection)url.openConnection(proxy);
    try{
     c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-    c.setRequestProperty("User-Agent","Lumo/1.1 (Android; Xray)");
+    c.setRequestProperty("User-Agent","Lumo/1.2 (Android; Xray)");
     if(!check&&origin.equalsIgnoreCase(url.getAuthority()))subscriptionHeaders(c);
-    c.setConnectTimeout(check?8500:15000);c.setReadTimeout(check?8500:15000);
+    c.setConnectTimeout(check?6000:15000);c.setReadTimeout(check?6000:15000);
     int status=c.getResponseCode();
     if(check){if(status!=204)throw new IOException();return Math.max(1,SystemClock.elapsedRealtime()-start);}
     if(flag(c,"x-hwid-max-devices-reached")||flag(c,"x-hwid-limit"))return new JSONObject().put("device","limit");

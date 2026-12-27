@@ -202,6 +202,8 @@ const Core = (() => {
     const a = { address: host, port },
       streamSettings = { network: net, security },
       o = { tag: 'proxy', protocol: type, settings: {}, streamSettings };
+    if (!['kcp', 'hysteria'].includes(net))
+      streamSettings.sockopt = { tcpKeepAliveIdle: 30, tcpKeepAliveInterval: 15 };
     if (type === 'vless' || type === 'vmess') {
       const u = { id: key };
       if (type === 'vless') {
@@ -308,10 +310,22 @@ const Core = (() => {
           };
       inbounds.push({ tag: 'vpn', protocol: 'tun', settings, sniffing });
     }
+    const outbounds = [outbound(p), { tag: 'direct', protocol: 'freedom' }];
+    const tunnel = opt.mode === 'tun' || opt.android;
+    const encryptedDNS = tunnel && (!opt.dns || opt.dns === '1.1.1.1') && opt.doh !== false;
+    if (encryptedDNS) {
+      // Route the resolver itself through the selected server, never through a LAN exception.
+      rules.unshift(
+        { type: 'field', inboundTag: ['lumo-resolver'], outboundTag: 'proxy' },
+        { type: 'field', inboundTag: ['vpn'], port: '53', ip: ['1.1.1.1'], outboundTag: 'dns-out' },
+      );
+      outbounds.push({ tag: 'dns-out', protocol: 'dns', settings: {} });
+    }
     return {
+      ...(encryptedDNS ? { dns: { tag: 'lumo-resolver', servers: ['https://1.1.1.1/dns-query'] } } : {}),
       log: { loglevel: 'warning' },
       inbounds,
-      outbounds: [outbound(p), { tag: 'direct', protocol: 'freedom' }],
+      outbounds,
       routing: { domainStrategy: 'AsIs', rules },
     };
   }
