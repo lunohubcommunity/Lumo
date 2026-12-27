@@ -1,0 +1,225 @@
+using System;
+using System.IO;
+using System.Drawing;
+using System.Text;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Web.WebView2.Core;
+
+class Request {
+ public int id,port;
+ public string op,value,host,url,mode,dns;
+ public bool system;
+}
+class Lumo:Form {
+ static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
+ static readonly string Data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LumoClient");
+ static readonly string Profile=Path.Combine(Data,"profiles.dat"),Backup=Path.Combine(Data,"restore.json");
+ const string Key=@"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+ const string Origin="https://lumo.local/index.html";
+ readonly NotifyIcon tray=new NotifyIcon();
+ readonly WebView2 web=new WebView2();
+ readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=24000000};
+ Process proc;
+ long since;
+ bool connecting,closing;
+ [DllImport("wininet.dll",SetLastError=true)] static extern bool InternetSetOption(IntPtr h,int option,IntPtr buf,int size);
+ [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+ [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int a,ref int v,int l);
+ static void Signal(){InternetSetOption(IntPtr.Zero,39,IntPtr.Zero,0);InternetSetOption(IntPtr.Zero,37,IntPtr.Zero,0);}
+ [STAThread] static void Main(){
+  try{SetProcessDpiAwarenessContext(new IntPtr(-4));}catch{}
+  Application.EnableVisualStyles();
+  Application.SetCompatibleTextRenderingDefault(false);
+  bool first;
+  using(var mutex=new Mutex(true,@"Local\LumoClient-1",out first)){
+   if(!first){MessageBox.Show("Окно Lumo уже открыто.","Lumo");return;}
+   Directory.CreateDirectory(Data);
+   ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+   Application.Run(new Lumo());
+  }
+ }
+ Lumo(){
+  Text="Lumo 1.0";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  BackColor=Color.FromArgb(20,22,27);
+  StartPosition=FormStartPosition.CenterScreen;
+  double ratio;
+  using(var g=Graphics.FromHwnd(IntPtr.Zero))ratio=g.DpiX/96.0;
+  Rectangle bounds=Screen.PrimaryScreen.WorkingArea;
+  ClientSize=new Size(Math.Min((int)(1000*ratio),bounds.Width-64),Math.Min((int)(646*ratio),bounds.Height-84));
+  MinimumSize=new Size(380,490);
+  web.Dock=DockStyle.Fill;web.DefaultBackgroundColor=BackColor;Controls.Add(web);
+  tray.Icon=Icon;tray.Text="Lumo";
+  tray.DoubleClick+=(s,e)=>ShowWindow();
+  var menu=new ContextMenuStrip();
+  menu.Items.Add("Открыть Lumo",null,(s,e)=>ShowWindow());
+  menu.Items.Add("Отключить",null,(s,e)=>{if(proc!=null){Stop();Send(State());}});
+  menu.Items.Add("Выход",null,(s,e)=>Close());
+  tray.ContextMenuStrip=menu;
+  Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized){tray.Visible=true;Hide();}};
+  Shown+=Ready;
+  FormClosing+=(s,e)=>{closing=true;tray.Visible=false;tray.Dispose();Stop();};
+ }
+ void ShowWindow(){Show();WindowState=FormWindowState.Normal;Activate();tray.Visible=false;}
+ async void Ready(object sender,EventArgs args){
+  try{
+   int v=1;DwmSetWindowAttribute(Handle,20,ref v,4);
+   Restore();
+   var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Data,"WebView"));
+   await web.EnsureCoreWebView2Async(env);
+   var w=web.CoreWebView2;
+   w.Settings.AreDevToolsEnabled=false;w.Settings.IsStatusBarEnabled=false;
+   w.Settings.IsZoomControlEnabled=false;w.Settings.AreDefaultContextMenusEnabled=false;
+   w.Settings.AreBrowserAcceleratorKeysEnabled=false;w.Settings.IsPasswordAutosaveEnabled=false;w.Settings.IsGeneralAutofillEnabled=false;
+   w.SetVirtualHostNameToFolderMapping("lumo.local",Path.Combine(Root,"ui"),CoreWebView2HostResourceAccessKind.DenyCors);
+   w.NavigationStarting+=(s,e)=>{if(e.Uri!=Origin)e.Cancel=true;};
+   w.NewWindowRequested+=(s,e)=>{e.Handled=true;};
+   w.PermissionRequested+=(s,e)=>{e.State=CoreWebView2PermissionState.Deny;};
+   w.WebMessageReceived+=Message;
+   w.Navigate(Origin);
+  }catch(Exception e){MessageBox.Show("Не удалось запустить Lumo. Проверьте WebView2 и файлы приложения.\n"+e.Message,"Lumo");Close();}
+ }
+ void Send(object message){
+  if(!closing&&web.CoreWebView2!=null)web.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
+ }
+ void Save(string value){
+  var encrypted=ProtectedData.Protect(Encoding.UTF8.GetBytes(value),null,DataProtectionScope.CurrentUser);
+  File.WriteAllBytes(Profile+".tmp",encrypted);
+  if(File.Exists(Profile))File.Replace(Profile+".tmp",Profile,null);
+  else File.Move(Profile+".tmp",Profile);
+ }
+ string LoadProfiles(){
+  if(!File.Exists(Profile))return "";
+  return Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(Profile),null,DataProtectionScope.CurrentUser));
+ }
+ void Apply(int port){
+  using(var k=Registry.CurrentUser.OpenSubKey(Key,true)){
+   string own="127.0.0.1:"+port;
+   string old=k.GetValue("ProxyServer") as string;
+   object enabled=k.GetValue("ProxyEnable");
+   File.WriteAllText(Backup,json.Serialize(new Dictionary<string,object>{{"own",own},{"old",old},{"enabled",enabled}}));
+   k.SetValue("ProxyServer",own);k.SetValue("ProxyEnable",1,RegistryValueKind.DWord);
+  }
+  Signal();
+ }
+ void Restore(){
+  if(!File.Exists(Backup))return;
+  var saved=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Backup));
+  using(var k=Registry.CurrentUser.OpenSubKey(Key,true)){
+   if((string)k.GetValue("ProxyServer")== (string)saved["own"]){
+    if(saved["old"]==null)k.DeleteValue("ProxyServer",false);else k.SetValue("ProxyServer",saved["old"]);
+    if(saved["enabled"]==null)k.DeleteValue("ProxyEnable",false);else k.SetValue("ProxyEnable",Convert.ToInt32(saved["enabled"]),RegistryValueKind.DWord);
+    Signal();
+   }
+  }
+  File.Delete(Backup);
+ }
+ void Stop(){
+  var p=proc;proc=null;since=0;connecting=false;
+  try{Restore();}catch{if(!closing)MessageBox.Show("Проверьте системные настройки прокси Windows. Восстановление не удалось.","Lumo");}
+  if(p!=null){
+   try{p.StandardInput.Close();if(!p.WaitForExit(5500))p.Kill();}catch{}
+   p.Dispose();
+  }
+ }
+ object State(){return new{state=connecting?"busy":proc==null?"off":"on",since=since};}
+ async Task Start(Request r){
+  if(proc!=null)throw new Exception("Сначала отключитесь");
+  if(r.mode=="tun"&&!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+   throw new Exception("Закройте Lumo и запустите от имени администратора для TUN");
+  if(r.port<1024||r.port>65535)throw new Exception("Проверьте локальный порт");
+  var test=new TcpListener(IPAddress.Loopback,r.port);
+  try{test.ExclusiveAddressUse=true;test.Start();}catch{throw new Exception("Порт занят. Выберите другой в настройках.");}finally{test.Stop();}
+  var si=new ProcessStartInfo(Path.Combine(Root,"LumoHost.exe")){UseShellExecute=false,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardInput=true,WorkingDirectory=Root};
+  var p=new Process{StartInfo=si,EnableRaisingEvents=true};
+  p.Exited+=(s,e)=>{
+   if(!closing&&IsHandleCreated)try{BeginInvoke((Action)delegate{
+    if(proc!=p||connecting)return;
+    Stop();Send(new{state="off",error="Ядро Xray завершило работу"});
+   });}catch{}
+  };
+  connecting=true;proc=p;
+  try{
+   p.Start();
+   var b=Encoding.UTF8.GetBytes(r.value+"\n");p.StandardInput.BaseStream.Write(b,0,b.Length);p.StandardInput.BaseStream.Flush();
+   bool ready=false;
+   for(int i=0;i<100;i++){
+    await Task.Delay(110);
+    if(closing||p!=proc||p.HasExited)break;
+    try{using(var t=new TcpClient()){await t.ConnectAsync(IPAddress.Loopback,r.port);ready=true;}break;}catch(SocketException){}
+   }
+   if(!ready||p!=proc||p.HasExited)throw new Exception("Xray не запустился. Проверьте ключ, порт и права для TUN.");
+   if(r.mode=="proxy"&&r.system)Apply(r.port);
+   since=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();connecting=false;Send(State());
+  }catch{Stop();throw;}
+ }
+ static int Ping(string host,int port){
+  using(var c=new TcpClient()){
+   var sw=Stopwatch.StartNew();
+   try{var ar=c.BeginConnect(host,port,null,null);using(ar.AsyncWaitHandle){if(!ar.AsyncWaitHandle.WaitOne(3500))return -1;}c.EndConnect(ar);return Math.Max(1,(int)sw.ElapsedMilliseconds);}
+   catch{return -1;}
+  }
+ }
+ static object Fetch(Request r,bool check){
+  Uri u;
+  if(!Uri.TryCreate(check?"https://www.gstatic.com/generate_204":r.url,UriKind.Absolute,out u)||u.Scheme!="https"||!String.IsNullOrEmpty(u.UserInfo))throw new Exception("Нужна ссылка HTTPS");
+  var sw=Stopwatch.StartNew();
+  try{
+   for(int i=0;i<5;i++){
+    var req=(HttpWebRequest)WebRequest.Create(u);
+    req.AllowAutoRedirect=false;req.Timeout=check?9000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
+    req.UserAgent="Lumo/1.0 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    req.Proxy=check?new WebProxy("http://127.0.0.1:"+r.port,false):null;
+    using(var res=(HttpWebResponse)req.GetResponse()){
+     if(check){if((int)res.StatusCode!=204)throw new Exception();return Math.Max(1,(int)sw.ElapsedMilliseconds);}
+     if((int)res.StatusCode>=300){
+      u=new Uri(u,res.Headers["Location"]);if(u.Scheme!="https"||u.UserInfo.Length!=0)throw new Exception();continue;
+     }
+     using(var stream=res.GetResponseStream())using(var ms=new MemoryStream()){
+      byte[] buf=new byte[16384];int n;
+      while((n=stream.Read(buf,0,buf.Length))>0){if(ms.Length+n>2000000)throw new Exception();ms.Write(buf,0,n);}
+      return new{body=Encoding.UTF8.GetString(ms.ToArray()),title=res.Headers["profile-title"],info=res.Headers["subscription-userinfo"]};
+     }
+    }
+   }
+  }catch{}
+  throw new Exception(check?"Нет ответа от тестового сайта через прокси. Проверьте сервер.":"Подписка не загрузилась. Проверьте ссылку и подключение.");
+ }
+ async void Message(object sender,CoreWebView2WebMessageReceivedEventArgs e){
+  if(e.Source!=Origin)return;
+  Request r=null;
+  try{
+   r=json.Deserialize<Request>(e.TryGetWebMessageAsString());
+   object result=null;
+   switch(r.op){
+    case "load":result=LoadProfiles();break;
+    case "save":Save(r.value);break;
+    case "paste":result=Clipboard.GetText();break;
+    case "copy":Clipboard.SetText(r.value);break;
+    case "fetch":result=await Task.Run(()=>Fetch(r,false));break;
+    case "test":result=await Task.Run(()=>Fetch(r,true));break;
+    case "ping":result=await Task.Run(()=>Ping(r.host,r.port));break;
+    case "start":await Start(r);break;
+    case "stop":Stop();Send(State());break;
+    case "status":result=State();break;
+    default:throw new Exception("Неизвестная операция");
+   }
+   Send(new{id=r.id,value=result});
+  }catch(Exception ex){
+   if(r!=null)Send(new{id=r.id,error=ex.Message});
+  }
+ }
+}
+
+

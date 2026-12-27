@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>Lumo</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <button id="home" aria-label="Lumo, главный экран">
+        <svg width="35" height="35" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <rect width="40" height="40" rx="12" fill="#76f694" />
+          <path
+            d="M8 23h6l6-13 2 20 5-12h5"
+            stroke="#092014"
+            stroke-width="3.3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          /></svg
+        >Lumo
+      </button>
+      <span class="flex"></span
+      ><button id="events" title="Журнал" aria-label="Журнал">
+        <span data-i="activity"></span><span class="wide">Журнал</span>
+      </button>
+      <button id="prefs" title="Настройки" aria-label="Настройки">
+        <span data-i="settings"></span><span class="wide">Настройки</span>
+      </button>
+      <button id="add" title="Добавить" aria-label="Добавить">
+        <span data-i="plus"></span><span class="wide">Добавить</span>
+      </button>
+    </header>
+    <main>
+      <section id="servers">
+        <div class="row heading">
+          <h2>Серверы</h2>
+          <span id="count"></span>
+        </div>
+        <div class="row tools">
+          <div class="search row">
+            <input type="search" id="query" placeholder="Поиск по серверам" autocomplete="off" /><span
+              data-i="search"
+            ></span>
+          </div>
+          <button
+            id="pingAll"
+            data-i="gauge"
+            title="Проверить все серверы"
+            aria-label="Проверить все серверы"
+          ></button>
+          <button id="sort" data-i="ellipsis" title="Ещё" aria-label="Ещё"></button>
+        </div>
+        <div id="items"></div>
+      </section>
+      <section id="control">
+        <canvas id="aurora" aria-hidden="true"></canvas>
+        <div id="dial">
+          <div class="orbit">
+            <svg viewBox="0 0 200 200" class="clockface" aria-hidden="true">
+              <circle cx="100" cy="100" r="96" pathLength="60" class="ticks" />
+              <circle cx="100" cy="100" r="96" pathLength="60" id="arc" /></svg
+            ><button id="power" aria-label="Подключить"><span data-i="power"></span></button>
+          </div>
+          <span id="status" role="status">Отключено</span><span id="elapsed">00:00:00</span>
+          <div class="under">
+            <button id="selected" aria-label="Действия с выбранным сервером"></button>
+            <div class="row actions">
+              <label id="modes"
+                ><select id="mode" aria-label="Режим подключения">
+                  <option value="proxy">Proxy</option>
+                  <option value="tun">TUN - Xray TUN</option></select
+                ><span data-i="chevron-down"></span
+              ></label>
+              <button id="ping">
+                <span data-i="gauge"></span><span id="pingLabel">Тест пинга</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div id="veil" hidden>
+      <section role="dialog" aria-modal="true" id="panel" aria-labelledby="title">
+        <div class="row heading">
+          <h2 id="title"></h2>
+          <span class="flex"></span><button id="close" aria-label="Закрыть" data-i="x"></button>
+        </div>
+        <div id="content"></div>
+      </section>
+    </div>
+    <div id="toast" role="status" hidden></div>
+    <input type="file" id="file" hidden accept=".txt,.json,.conf,image/png,image/jpeg,image/webp" />
+    <script src="icons.js"></script>
+    <script src="qr.js"></script>
+    <script src="jsQR.js"></script>
+    <script src="core.js"></script>
+    <script src="motion.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,85 @@
+package app.lumo.client;
+import android.app.*;
+import android.content.*;
+import android.net.VpnService;
+import android.os.*;
+import java.util.concurrent.*;
+import org.json.*;
+import libv2ray.*;
+
+public final class Tunnel extends VpnService {
+ static volatile String state="off";
+ static volatile long since=0;
+ static volatile String errorMessage;
+ static final String CHANNEL="lumo_vpn";
+ static final ExecutorService queue=Executors.newSingleThreadExecutor();
+ ParcelFileDescriptor device;
+ CoreController core;
+ volatile boolean ending=false;
+ static JSONObject status(String err){
+  try{return new JSONObject().put("state",state).put("since",since).put("error",err==null?errorMessage:err);}
+  catch(Exception e){return new JSONObject();}
+ }
+ static void signal(String s,String problem){
+  state=s;errorMessage=problem;
+  MainActivity a=MainActivity.foreground;
+  if(a!=null){a.send(status(problem));errorMessage=null;}
+ }
+ Notification notice(String text){
+  NotificationManager nm=getSystemService(NotificationManager.class);
+  nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Подключение VPN",NotificationManager.IMPORTANCE_LOW));
+  PendingIntent show=PendingIntent.getActivity(this,1,new Intent(this,MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+  PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,Tunnel.class).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+  return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_lock_lock)
+   .setContentTitle("Lumo").setContentText(text).setOngoing(true).setOnlyAlertOnce(true)
+   .setContentIntent(show).addAction(new Notification.Action.Builder(null,"Отключить",stop).build()).build();
+ }
+ @Override public int onStartCommand(Intent i,int flags,int id){
+  if(i==null||"STOP".equals(i.getAction())||!i.hasExtra("config")){stopSelf();return START_NOT_STICKY;}
+  startForeground(9,notice("Подключение VPN…"));
+  signal("busy",null);
+  queue.execute(()->{
+   try{
+    if(ending||core!=null)return;
+    go.Seq.setContext(getApplicationContext());
+    Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(),"");
+    Builder b=new Builder().setSession("Lumo").setMtu(1400)
+     .addAddress("172.28.77.1",30).addAddress("fd71:5:77::1",126)
+     .addRoute("0.0.0.0",0).addRoute("::",0).addDnsServer(i.getStringExtra("dns"))
+     .addDisallowedApplication(getPackageName()).setBlocking(false);
+    if(Build.VERSION.SDK_INT>=29)b.setMetered(false);
+    for(String name:i.getStringExtra("excluded").split("\n")){
+     if(name.length()>0&&!name.equals(getPackageName()))b.addDisallowedApplication(name);
+    }
+    device=b.establish();
+    if(device==null)throw new IllegalStateException();
+    core=Libv2ray.newCoreController(new CoreCallbackHandler(){
+     public long onEmitStatus(long code,String text){return 0;}
+     public long startup(){return 0;}
+     public long shutdown(){if(!ending)stopSelf();return 0;}
+    });
+    core.startLoop(i.getStringExtra("config"),device.getFd());
+    if(!core.getIsRunning())throw new IllegalStateException();
+    if(!ending){
+     since=System.currentTimeMillis();signal("on",null);
+     getSystemService(NotificationManager.class).notify(9,notice("VPN запущен"));
+    }
+   }catch(Throwable e){
+    errorMessage=e instanceof android.content.pm.PackageManager.NameNotFoundException?"Исключённое приложение не найдено. Проверьте имена пакетов.":"Не удалось запустить VPN. Проверьте конфигурацию, порт и разрешение Android.";
+    stopSelf();
+   }
+  });
+  return START_NOT_STICKY;
+ }
+ @Override public void onRevoke(){stopSelf();}
+ @Override public void onDestroy(){
+  ending=true;stopForeground(STOP_FOREGROUND_REMOVE);
+  queue.execute(()->{
+   try{if(core!=null)core.stopLoop();}catch(Throwable ignored){}
+   core=null;
+   try{if(device!=null)device.close();}catch(Exception ignored){}
+   device=null;since=0;signal("off",errorMessage);
+  });
+  super.onDestroy();
+ }
+}

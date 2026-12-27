@@ -1,0 +1,299 @@
+'use strict';
+const Core = (() => {
+  const decode = (s) => {
+    try {
+      return decodeURIComponent(s || '');
+    } catch {
+      return s;
+    }
+  };
+  function un64(str) {
+    const bin = atob(str.trim().replace(/-/g, '+').replace(/_/g, '/'));
+    return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+  }
+  const cut = (s, sep) => {
+    let n = s.indexOf(sep);
+    return n < 0 ? [s, ''] : [s.slice(0, n), s.slice(n + sep.length)];
+  };
+  function fromJson(raw) {
+    const o = raw.outbounds
+      ? raw.outbounds.find((x) =>
+          ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks', 'hysteria'].includes(x.protocol),
+        )
+      : raw;
+    if (!o) throw Error('Нет поддерживаемого выхода');
+    const s = o.settings || {},
+      a = (s.vnext || s.servers || [s])[0],
+      u = (a.users || [a])[0],
+      t = o.streamSettings || {},
+      tls = t.tlsSettings || {},
+      r = t.realitySettings || {},
+      net = t.network || 'tcp',
+      v = t[net + 'Settings'] || {};
+    return {
+      type: o.protocol === 'shadowsocks' ? 'ss' : o.protocol,
+      host: a.address,
+      port: a.port,
+      name: raw.remarks || o.tag || a.address,
+      key: u.id || a.password || u.user || v.auth || '',
+      pass: u.pass || '',
+      method: a.method || u.security,
+      flow: u.flow,
+      encryption: u.encryption,
+      q: {
+        type: net,
+        security: t.security,
+        sni: tls.serverName || r.serverName,
+        fp: tls.fingerprint || r.fingerprint,
+        pbk: r.password || r.publicKey,
+        sid: r.shortId,
+        spx: r.spiderX,
+        alpn: (tls.alpn || []).join(','),
+        path: v.path,
+        host: v.host || v.headers?.Host || v.headers?.host,
+        serviceName: v.serviceName,
+        authority: v.authority,
+        mode: v.mode,
+      },
+    };
+  }
+  function parse(raw) {
+    let p;
+    if (typeof raw === 'object') p = fromJson(raw);
+    else {
+      let [type, body] = cut(raw.trim(), '://');
+      type = type.toLowerCase();
+      if (type === 'socks5') type = 'socks';
+      if (['hy2', 'hysteria2'].includes(type)) type = 'hysteria';
+      let [main, remark] = cut(body, '#'),
+        [addr, params] = cut(main, '?');
+      const q = Object.fromEntries(new URLSearchParams(params)),
+        name = decode(remark);
+      if (type === 'vmess' && !addr.includes('@')) {
+        const j = JSON.parse(un64(addr));
+        p = {
+          type,
+          name: j.ps || name,
+          host: j.add,
+          port: j.port,
+          key: j.id,
+          method: j.scy,
+          aid: +j.aid || 0,
+          q: {
+            type: j.net,
+            security: j.tls,
+            host: j.host,
+            path: j.path,
+            sni: j.sni,
+            alpn: j.alpn,
+            fp: j.fp,
+            serviceName: j.path,
+            headerType: j.type,
+          },
+        };
+      } else {
+        if (type === 'ss' && !addr.includes('@')) addr = un64(addr);
+        if (type === 'socks' && !addr.includes(':')) addr = un64(addr);
+        const at = addr.lastIndexOf('@');
+        let auth = at < 0 ? '' : addr.slice(0, at),
+          loc = addr.slice(at + 1).replace(/\/$/, '');
+        let m = loc.match(/^(\[[^\]]+\]|[^:/\s]+):(\d+)$/);
+        if (!m) throw Error('Проверьте адрес и порт сервера');
+        p = { type, name, host: m[1].replace(/^\[|\]$/g, ''), port: +m[2], q, key: decode(auth) };
+        if (type === 'ss' || (type === 'socks' && auth)) {
+          let plain = decode(auth);
+          if (!plain.includes(':')) plain = un64(plain);
+          let [first, rest] = cut(plain, ':');
+          if (type === 'ss') {
+            p.method = first;
+            p.key = rest;
+            if (q.plugin) throw Error('Плагины Shadowsocks не поддерживаются');
+          } else {
+            p.key = first;
+            p.pass = rest;
+          }
+        }
+      }
+    }
+    const { type, host, key, q } = p;
+    for (const val of Object.values(q))
+      if (val != null && typeof val !== 'string') throw Error('Проверьте параметры транспорта');
+    if (!['vless', 'vmess', 'ss', 'socks', 'trojan', 'hysteria'].includes(type))
+      throw Error('Неизвестный протокол');
+    if (typeof host !== 'string' || !host || /[\s\\/@?#]/.test(host) || host.length > 253)
+      throw Error('Неверный адрес');
+    p.port = Number(p.port);
+    if (!Number.isInteger(p.port) || p.port < 1 || p.port > 65535) throw Error('Недопустимый порт');
+    if ((!key && type !== 'socks') || typeof key !== 'string') throw Error('Нет ключа');
+    if (type === 'ss' && (!p.method || typeof p.method !== 'string'))
+      throw Error('Не задан метод Shadowsocks');
+    p.name = String(p.name || host)
+      .replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, '')
+      .slice(0, 150);
+    p.raw = typeof raw === 'string' ? raw : JSON.stringify(raw);
+    p.net = type === 'hysteria' ? 'hysteria' : q.type || 'tcp';
+    if (
+      !['tcp', 'raw', 'ws', 'grpc', 'xhttp', 'splithttp', 'httpupgrade', 'hysteria', 'kcp'].includes(
+        p.net,
+      )
+    )
+      throw Error('Транспорт не поддерживается');
+    p.security = q.security || (['trojan', 'hysteria'].includes(type) ? 'tls' : 'none');
+    if (type === 'hysteria' && q.obfs) throw Error('Обфускация Hysteria не поддерживается');
+    if (!['tls', 'none', 'reality'].includes(p.security)) throw Error('Неизвестный тип защиты');
+    if (p.security === 'reality' && (!q.pbk || !q.sni)) throw Error('Для REALITY нужны pbk и sni');
+    return p;
+  }
+  function list(input) {
+    let s = input.trim().replace(/^\uFEFF/, '');
+    if (!s || s.length > 2e6) throw Error('Пустые данные или превышен лимит 2 МБ');
+    if (!s.includes('://') && !/^[\[{]/.test(s))
+      try {
+        s = un64(s).trim();
+      } catch {}
+    let lines = /^[\[{]/.test(s)
+      ? [].concat(JSON.parse(s))
+      : s
+          .split(/\r?\n/)
+          .map((x) => x.trim())
+          .filter((x) => x && !x.startsWith('#'));
+    if (lines.length > 1500) throw Error('Лимит 1500 серверов');
+    const nodes = [],
+      seen = new Set();
+    let skipped = 0,
+      error;
+    for (let line of lines)
+      try {
+        const p = parse(line);
+        if (!seen.has(p.raw)) {
+          seen.add(p.raw);
+          nodes.push(p);
+        }
+      } catch (e) {
+        skipped++;
+        error = e;
+      }
+    if (!nodes.length) throw Error(error?.message || 'Нет доступных серверов');
+    return { nodes, skipped };
+  }
+  function outbound(p) {
+    const { type, net, q, key, host, port, security } = p;
+    const a = { address: host, port },
+      streamSettings = { network: net, security },
+      o = { tag: 'proxy', protocol: type, settings: {}, streamSettings };
+    if (type === 'vless' || type === 'vmess') {
+      const u = { id: key };
+      if (type === 'vless') {
+        u.encryption = q.encryption || p.encryption || 'none';
+        u.flow = q.flow || p.flow || '';
+      } else {
+        u.security = p.method || 'auto';
+        u.alterId = p.aid || 0;
+      }
+      o.settings = { ...a, ...u };
+    } else if (type === 'hysteria') {
+      o.settings = { version: 2, ...a };
+      streamSettings.hysteriaSettings = { version: 2, auth: key };
+    } else {
+      if (type === 'ss') {
+        o.protocol = 'shadowsocks';
+        a.method = p.method;
+        a.password = key;
+      }
+      if (type === 'socks' && key) Object.assign(a, { user: key, pass: p.pass || '' });
+      if (type === 'trojan') a.password = key;
+      o.settings = a;
+    }
+    if (security === 'tls') {
+      const tls = { serverName: q.sni || q.peer || q.host || host };
+      if (q.fp) tls.fingerprint = q.fp;
+      if (q.alpn) tls.alpn = q.alpn.split(',').map((x) => x.trim());
+      streamSettings.tlsSettings = tls;
+    }
+    if (security === 'reality')
+      streamSettings.realitySettings = {
+        serverName: q.sni,
+        fingerprint: q.fp || 'chrome',
+        publicKey: q.pbk,
+        shortId: q.sid || '',
+        spiderX: q.spx || '/',
+      };
+    let path = q.path || '/';
+    if (net === 'ws' || net === 'httpupgrade')
+      streamSettings[net + 'Settings'] = { path, host: q.host || '' };
+    if (net === 'xhttp' || net === 'splithttp')
+      streamSettings.xhttpSettings = { path, host: q.host || '', mode: q.mode || 'auto' };
+    if (net === 'grpc')
+      streamSettings.grpcSettings = {
+        serviceName: q.serviceName || '',
+        authority: q.authority || '',
+        multiMode: q.mode === 'multi',
+      };
+    if (net === 'kcp') streamSettings.kcpSettings = { seed: q.seed || '' };
+    if (['tcp', 'raw'].includes(net) && q.headerType === 'http')
+      streamSettings.tcpSettings = {
+        header: { type: 'http', request: { path: [path], headers: { Host: [q.host || host] } } },
+      };
+    return o;
+  }
+  function config(p, opt = {}) {
+    const rules = [],
+      domains = (opt.bypass || '')
+        .split(/[,\s]+/)
+        .filter(Boolean)
+        .map((d) => 'domain:' + d);
+    if (domains.length) rules.push({ type: 'field', domain: domains, outboundTag: 'direct' });
+    if (opt.lan)
+      rules.push({
+        type: 'field',
+        ip: [
+          '10.0.0.0/8',
+          '192.168.0.0/16',
+          '172.16.0.0/12',
+          '127.0.0.0/8',
+          '169.254.0.0/16',
+          '::1/128',
+          'fc00::/7',
+          'fe80::/10',
+        ],
+        outboundTag: 'direct',
+      });
+    const sniffing = {
+      enabled: !!domains.length,
+      destOverride: ['http', 'tls', 'quic'],
+      routeOnly: true,
+    };
+    const inbounds = [
+      {
+        tag: 'local',
+        listen: '127.0.0.1',
+        port: opt.port || 10818,
+        protocol: 'mixed',
+        settings: { udp: true },
+        sniffing,
+      },
+    ];
+    if (opt.mode === 'tun' || opt.android) {
+      const settings = opt.android
+        ? { name: 'lumo', mtu: 1400 }
+        : {
+            name: 'Lumo',
+            mtu: 1400,
+            gateway: ['172.28.77.1/30', 'fd71:5:77::1/126'],
+            dns: [opt.dns || '1.1.1.1'],
+            autoSystemRoutingTable: ['0.0.0.0/0', '::/0'],
+            autoOutboundsInterface: 'auto',
+            autoSystemWfpBlockLeak: ['dns', 'misconfigtun'],
+          };
+      inbounds.push({ tag: 'vpn', protocol: 'tun', settings, sniffing });
+    }
+    return {
+      log: { loglevel: 'warning' },
+      inbounds,
+      outbounds: [outbound(p), { tag: 'direct', protocol: 'freedom' }],
+      routing: { domainStrategy: 'AsIs', rules },
+    };
+  }
+  return { parse, list, config, un64, outbound };
+})();
+if (typeof module !== 'undefined') module.exports = Core;

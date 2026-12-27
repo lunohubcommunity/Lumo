@@ -1,0 +1,17 @@
+.build/
+*.p12
+*.dpapi
+*.jks
+*.keystore
+*.apk
+*.idsig
+
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.log
+*.exe
+*.dll
+*.zip

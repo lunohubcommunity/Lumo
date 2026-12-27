@@ -1,0 +1,1202 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const android = !!window.LumoNative,
+  win = window.chrome?.webview;
+const requests = new Map();
+let seq = 0,
+  st = 'off',
+  since = 0,
+  noticeTimer,
+  filterStar = false,
+  checking = false,
+  lastCheck = '',
+  pending = false;
+const defaultOpts = {
+  motion: true,
+  excluded: '',
+  mode: 'proxy',
+  theme: 'dark',
+  port: 10818,
+  lan: false,
+  bypass: '',
+  dns: '1.1.1.1',
+  auto: false,
+  sort: 'default',
+  system: true,
+};
+let db = { groups: [], chosen: '', opts: { ...defaultOpts } },
+  logs = [],
+  pings = {},
+  collapsed = new Set(),
+  saving = Promise.resolve();
+const nodes = () => db.groups.flatMap((g) => g.nodes);
+const current = () => nodes().find((p) => p.id === db.chosen);
+const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+const esc = (s) =>
+  String(s ?? '').replace(
+    /[<>"'&]/g,
+    (c) => ({ '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '&': '&amp;' })[c],
+  );
+const ico = (n) =>
+  '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">' +
+  (icons[n] || '') +
+  '</svg>';
+const btn = (a, n, t) =>
+  '<button data-act="' + a + '" title="' + t + '" aria-label="' + t + '">' + ico(n) + '</button>';
+document.querySelectorAll('[data-i]').forEach((x) => (x.innerHTML = ico(x.dataset.i)));
+$('modes').hidden = android;
+function call(op, extra = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq,
+      msg = JSON.stringify({ id, op, ...extra });
+    if (!android && !win) return reject(Error('Откройте Lumo в приложении'));
+    requests.set(id, { resolve, reject });
+    if (android) window.LumoNative.post(msg);
+    else win.postMessage(msg);
+  });
+}
+function log(t) {
+  logs.unshift([new Date().toLocaleTimeString('ru-RU'), t]);
+  logs.length = Math.min(80, logs.length);
+}
+function notify(t) {
+  clearTimeout(noticeTimer);
+  $('toast').hidden = false;
+  $('toast').textContent = t;
+  noticeTimer = setTimeout(() => ($('toast').hidden = true), 4200);
+}
+function fail(e) {
+  const t =
+    e instanceof SyntaxError || e instanceof TypeError
+      ? 'Не удалось прочитать данные. Проверьте ссылку или формат JSON.'
+      : e.message || String(e);
+  log(t);
+  notify(t);
+}
+function receive(m) {
+  if (m.state) {
+    const before = st;
+    st = m.state;
+    since = m.since || 0;
+    if (before !== st) {
+      lastCheck = '';
+      log(st === 'on' ? 'Ядро запущено' : st === 'busy' ? 'Запуск подключения' : 'Отключено');
+      if (st === 'on') runCheck(true);
+    }
+    if (m.error) fail(Error(m.error));
+    drawControl();
+    return;
+  }
+  const r = requests.get(m.id);
+  if (!r) return;
+  requests.delete(m.id);
+  if (m.error) r.reject(Error(m.error));
+  else r.resolve(m.value);
+}
+window.receive = receive;
+if (win) win.addEventListener('message', (e) => receive(e.data));
+function persist() {
+  const value = JSON.stringify(db);
+  saving = saving.then(() => call('save', { value })).catch(fail);
+  return saving;
+}
+function redraw() {
+  document.body.dataset.theme = db.opts.theme;
+  document.body.classList.toggle('still', !db.opts.motion);
+  document.body.classList.toggle('light', db.opts.theme === 'light');
+  drawList();
+  drawControl();
+}
+function change() {
+  redraw();
+  persist();
+}
+
+function flag(p) {
+  const m = p.name.match(/[\u{1f1e6}-\u{1f1ff}]{2}/u);
+  let code = m
+    ? [...m[0]].map((x) => String.fromCharCode(x.codePointAt(0) - 0x1f1e6 + 97)).join('')
+    : '';
+  if (!code)
+    code = {
+      германия: 'de',
+      нидерланды: 'nl',
+      финляндия: 'fi',
+      сша: 'us',
+      франция: 'fr',
+      польша: 'pl',
+      россия: 'ru',
+      великобритания: 'gb',
+      швеция: 'se',
+      латвия: 'lv',
+      турция: 'tr',
+      эстония: 'ee',
+      germany: 'de',
+      netherlands: 'nl',
+      finland: 'fi',
+      usa: 'us',
+      france: 'fr',
+    }[p.name.toLowerCase().split(/[\s|·-]+/)[0]];
+  return typeof code === 'string' && /^[a-z]{2}$/.test(code)
+    ? '<img class="flag" alt="" src="flags/' + code + '.svg">'
+    : '<span class="world">' + ico('globe') + '</span>';
+}
+function label(p) {
+  return esc(p.name.replace(/[\u{1f1e6}-\u{1f1ff}]{2}/gu, '').trim() || p.host);
+}
+function proto(p) {
+  return (
+    { ss: 'Shadowsocks', hysteria: 'Hysteria 2', socks: 'SOCKS5', trojan: 'Trojan', vmess: 'VMess' }[
+      p.type
+    ] || 'VLESS'
+  );
+}
+function sub(p) {
+  return esc(
+    [proto(p), p.net === 'hysteria' ? '' : p.net, p.security === 'none' ? '' : p.security.toUpperCase()]
+      .filter(Boolean)
+      .join(' / ')
+      .toUpperCase(),
+  );
+}
+function drawControl() {
+  const p = current(),
+    busy = st === 'busy',
+    on = st === 'on';
+  $('dial').className = st;
+  $('power').disabled = busy || (!on && (pending || checking));
+  $('power').setAttribute('aria-label', on ? 'Отключить' : 'Подключить');
+  $('status').textContent = busy
+    ? 'Подключение'
+    : on
+      ? lastCheck === 'error'
+        ? 'Нет ответа'
+        : lastCheck === 'ok'
+          ? 'Подключено'
+          : 'Проверка связи'
+      : 'Отключено';
+  $('selected').innerHTML =
+    (p ? flag(p) : '<span class="world">' + ico('globe') + '</span>') +
+    '<span class="flex"><span class="ell srvname">' +
+    (p ? label(p) : 'Сервер не выбран') +
+    '</span><small class="ell">' +
+    (p ? sub(p) : 'Добавьте подписку или ключ') +
+    '</small></span>' +
+    ico('chevron-right');
+  $('pingLabel').textContent = on ? (checking ? 'Проверяем…' : 'Проверить связь') : 'Тест пинга';
+  $('ping').disabled = !p || busy || checking || pending;
+  $('mode').value = db.opts.mode;
+  $('mode').disabled = st !== 'off';
+  $('power').classList.toggle('failed', on && lastCheck === 'error');
+  tick();
+}
+function groupInfo(g) {
+  if (!g.url) return '';
+  let info = [
+    'Обновлено ' +
+      new Date(g.time).toLocaleString('ru-RU', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+  ];
+  if (db.opts.auto) info[0] += ' · Автообновление 12 ч';
+  return '<span class="meta">' + esc(info[0]) + '</span>';
+}
+function drawList() {
+  const q = $('query').value.trim().toLowerCase();
+  $('pingAll').disabled = !nodes().length || pending || checking;
+  $('sort').style.color = db.opts.sort === 'default' ? '' : 'var(--blue)';
+  $('count').textContent = nodes().length || '';
+  $('sort').classList.toggle('spin', pending);
+  let html = '';
+  for (const g of db.groups) {
+    let ps = g.nodes.filter(
+      (p) =>
+        (!filterStar || p.star) &&
+        [p.name, p.host, p.type, p.net, g.name].join(' ').toLowerCase().includes(q),
+    );
+    if (!ps.length) continue;
+    if (db.opts.sort === 'ping')
+      ps.sort((a, b) => (pings[a.id] > 0 ? pings[a.id] : 1e6) - (pings[b.id] > 0 ? pings[b.id] : 1e6));
+    if (db.opts.sort === 'name') ps.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    if (db.opts.sort === 'star') ps.sort((a, b) => Number(!!b.star) - Number(!!a.star));
+    const fold = collapsed.has(g.id) && !q;
+    html +=
+      '<div class="group" data-g="' +
+      g.id +
+      '"><div class="row grouphead"><button class="flex" data-act="fold">' +
+      ico(fold ? 'chevron-right' : 'chevron-down') +
+      '<span class="flex"><span class="ell">' +
+      esc(g.name) +
+      '</span>' +
+      groupInfo(g) +
+      '</span></button>' +
+      (g.url ? btn('refresh', 'refresh-cw', 'Обновить') : '') +
+      btn('ping', 'gauge', 'Проверить пинг') +
+      btn('group', 'ellipsis', 'Действия с группой') +
+      '</div>';
+    if (g.info) html += quota(g.info);
+    if (!fold)
+      for (const p of ps) {
+        const t = pings[p.id],
+          sel = p.id === db.chosen;
+        html +=
+          '<div class="row server ' +
+          (sel ? 'selected' : '') +
+          '" data-p="' +
+          p.id +
+          '"><button class="flex pick" data-act="select" aria-pressed="' +
+          sel +
+          '">' +
+          flag(p) +
+          '<span class="flex"><span class="ell"><b>' +
+          (p.star ? '★ ' : '') +
+          label(p) +
+          '</b></span><small class="ell">' +
+          sub(p) +
+          '</small></span><span class="signal ' +
+          (t > 0 && t < 300 ? 'ok' : t === -1 ? 'bad' : '') +
+          '">' +
+          (t > 0 ? t + ' мс' : t === -1 ? 'Тайм-аут' : t === 0 ? '…' : sel ? ico('check') : '') +
+          '</span></button><button class="more" data-act="node" aria-label="Действия с сервером">' +
+          ico('chevron-right') +
+          '</button></div>';
+      }
+    html += '</div>';
+  }
+  if (!html)
+    html = nodes().length
+      ? '<div class="empty">' +
+        ico('search') +
+        '<h3>Ничего не найдено</h3><button data-act="clear">Сбросить фильтры</button></div>'
+      : '<div class="empty">' +
+        ico('server') +
+        '<h3>Здесь появятся серверы</h3><p>Добавьте ссылку на подписку или ключ от вашего провайдера.</p><button class="primary" data-act="add">' +
+        ico('plus') +
+        'Добавить сервер</button></div>';
+  $('items').innerHTML = html;
+}
+function hide() {
+  $('veil').hidden = true;
+  $('content').innerHTML = '';
+}
+window.back = () => {
+  if (!$('veil').hidden) {
+    hide();
+    return true;
+  }
+  return false;
+};
+function dialog(title, html) {
+  $('title').textContent = title;
+  $('content').innerHTML = html;
+  $('veil').hidden = false;
+  $('panel').scrollTop = 0;
+}
+function menu(title, actions, desc = '') {
+  actions = actions.filter(Boolean);
+  dialog(
+    title,
+    (desc ? '<p>' + esc(desc) + '</p>' : '') +
+      '<div class="menu">' +
+      actions
+        .map(
+          ([i, t]) =>
+            '<button class="' +
+            (i === 'trash-2' ? 'danger' : '') +
+            '">' +
+            ico(i) +
+            '<span class="flex">' +
+            esc(t) +
+            '</span>' +
+            ico('chevron-right') +
+            '</button>',
+        )
+        .join('') +
+      '</div>',
+  );
+  $('content')
+    .querySelectorAll('button')
+    .forEach((el, k) => (el.onclick = () => actions[k][2]()));
+}
+function field(key, title, value = '', placeholder = '', kind = 'text') {
+  const attrs =
+    ' id="' + key + '" autocomplete="off" spellcheck="false" placeholder="' + esc(placeholder) + '"';
+  return (
+    '<label class="field">' +
+    esc(title) +
+    (kind === 'area'
+      ? '<textarea rows="4"' + attrs + '>' + esc(value) + '</textarea>'
+      : '<input type="' + kind + '" ' + attrs + ' value="' + esc(value) + '">') +
+    '</label>'
+  );
+}
+function check(k, t, v) {
+  return (
+    '<label class="option"><span class="flex">' +
+    t +
+    '</span><input id="' +
+    k +
+    '" type="checkbox" ' +
+    (v ? 'checked' : '') +
+    '></label>'
+  );
+}
+function form(t, html, f, action = 'Сохранить') {
+  dialog(t, html + '<button id="submit" class="primary">' + action + '</button>');
+  $('submit').onclick = async (e) => {
+    let b = e.currentTarget;
+    b.disabled = true;
+    try {
+      await f();
+    } catch (e) {
+      fail(e);
+    } finally {
+      b.disabled = false;
+    }
+  };
+}
+function confirmDel(t, f) {
+  form(
+    'Удалить?',
+    '<p>' + esc(t) + '</p>',
+    () => {
+      f();
+      hide();
+      change();
+    },
+    'Удалить',
+  );
+}
+function ensureIdle() {
+  if (pending) throw Error('Дождитесь обновления подписок');
+  if (st !== 'off') throw Error('Сначала отключите соединение');
+}
+function addMenu() {
+  menu('Добавить', [
+    ['link', 'Добавить подписку', () => inputForm('url')],
+    [
+      'clipboard-paste',
+      'Вставить из буфера обмена',
+      async () => {
+        try {
+          let s = await call('paste');
+          if (!s?.trim()) throw Error('Буфер обмена пуст');
+          await importText(s);
+        } catch (e) {
+          fail(e);
+        }
+      },
+    ],
+    android && [
+      'scan-line',
+      'Сканировать QR-код',
+      async () => {
+        try {
+          const s = await call('scan');
+          if (!s) return;
+          const v = normalize(s);
+          if (v.startsWith('https://')) inputForm('url', v);
+          else await importText(v);
+        } catch (e) {
+          fail(e);
+        }
+      },
+    ],
+    ['qr-code', 'QR-код из изображения', () => pickFile(true)],
+    ['folder-open', 'Импорт из файла', () => pickFile(false)],
+    ['pencil', 'Ручной ввод', () => inputForm('text')],
+    ['file-text', 'Вставить JSON', () => inputForm('json')],
+  ]);
+}
+function inputForm(k, s = '') {
+  const url = k === 'url';
+  form(
+    url ? 'Добавить подписку' : k === 'json' ? 'Вставить JSON' : 'Ручной ввод',
+    (url ? field('alias', 'Название (необязательно)', '', 'Моя подписка') : '') +
+      field(
+        'raw',
+        url ? 'Ссылка HTTPS' : k === 'json' ? 'Конфигурация Xray' : 'Ссылка или несколько ключей',
+        s,
+        url ? 'https://…' : k === 'json' ? '{"outbounds": […]}' : 'vless://…',
+        url ? 'text' : 'area',
+      ) +
+      '<p>' +
+      (url
+        ? 'Список загрузится с адреса вашего провайдера.'
+        : k === 'json'
+          ? 'Импортируется первый поддерживаемый прокси из каждой конфигурации. Правила и входящие порты задаёт Lumo.'
+          : 'VLESS, VMess, Trojan, Shadowsocks, SOCKS5 и Hysteria 2. Каждый ключ с новой строки.') +
+      '</p>',
+    () => importText($('raw').value, $('alias')?.value.trim(), url),
+    'Добавить',
+  );
+}
+function pickFile(pic) {
+  $('file').value = '';
+  $('file').accept = pic ? 'image/*' : '.txt,.json,.conf,text/plain,application/json';
+  $('file').click();
+}
+$('file').onchange = async () => {
+  try {
+    const f = $('file').files[0];
+    if (!f) return;
+    if (f.size > 15e6) throw Error('Файл больше 15 МБ');
+    if (f.type.startsWith('image/')) {
+      const bmp = await createImageBitmap(f),
+        c = document.createElement('canvas'),
+        s = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+      c.width = Math.floor(bmp.width * s);
+      c.height = Math.floor(bmp.height * s);
+      const ctx = c.getContext('2d');
+      ctx.drawImage(bmp, 0, 0, c.width, c.height);
+      bmp.close();
+      const code = jsQR(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+      if (!code) throw Error('QR-код не найден');
+      const text = normalize(code.data);
+      if (/^https:\/\//i.test(text)) inputForm('url', text);
+      else await importText(text);
+    } else await importText(await f.text());
+  } catch (e) {
+    fail(e);
+  }
+};
+function normalize(s) {
+  const x = s.trim();
+  if (/^happ:\/\/add\//i.test(x)) {
+    let v = x.slice(11);
+    return v.includes('://') ? v : decodeURIComponent(v);
+  }
+  if (/^happ:\/\//i.test(x))
+    throw Error('Нужна открытая ссылка подписки. Формат Happ Crypt не поддерживается.');
+  return x;
+}
+async function importText(s, alias, onlyURL = false) {
+  s = normalize(s);
+  if (/^https:\/\//i.test(s) && !s.includes('\n')) {
+    const u = new URL(s);
+    if (u.username || u.password || u.protocol !== 'https:') throw Error('Нужна обычная ссылка HTTPS');
+    const g = db.groups.find((g) => g.url === s) || {
+      url: s,
+      id: id(),
+      name: alias || u.hostname,
+      nodes: [],
+    };
+    if (await refresh([g])) {
+      hide();
+      resetSearch();
+    }
+    return;
+  }
+  if (onlyURL || /^http:/i.test(s)) throw Error('Укажите ссылку подписки с https://');
+  const { nodes: ps, skipped } = Core.list(s);
+  let g = db.groups.find((x) => !x.url);
+  if (!g) {
+    g = { id: id(), name: 'Мои серверы', nodes: [] };
+    db.groups.push(g);
+  }
+  const seen = new Set(g.nodes.map((p) => p.raw)),
+    fresh = ps.filter((p) => !seen.has(p.raw));
+  if (!fresh.length) throw Error('Эти серверы уже добавлены');
+  g.nodes.push(...fresh.map((p) => ({ ...p, id: id() })));
+  if (!current()) db.chosen = g.nodes[0].id;
+  collapsed.delete(g.id);
+  hide();
+  resetSearch();
+  change();
+  notify('Добавлено серверов — ' + fresh.length + (skipped ? ' · пропущено ' + skipped : ''));
+}
+function resetSearch() {
+  $('query').value = '';
+  filterStar = false;
+  drawList();
+}
+async function refresh(groups) {
+  if (pending) return false;
+  if (st !== 'off' && groups.some((g) => g.nodes.includes(current()))) {
+    notify('Отключитесь для обновления активной подписки');
+    return false;
+  }
+  pending = true;
+  drawControl();
+  drawList();
+  let ok = 0,
+    bad = 0;
+  try {
+    for (const g of groups) {
+      try {
+        const res = await call('fetch', { url: g.url });
+        const { nodes: ps, skipped } = Core.list(res.body);
+        const old = new Map(g.nodes.map((p) => [p.raw, p]));
+        const fresh = ps.map((p) => old.get(p.raw) || { ...p, id: id() });
+        if (!db.groups.includes(g)) {
+          if (res.title && g.name === new URL(g.url).hostname)
+            try {
+              g.name = (
+                res.title.startsWith('base64:') ? Core.un64(res.title.slice(7)) : res.title
+              ).slice(0, 80);
+            } catch {}
+          db.groups.push(g);
+        }
+        g.nodes = fresh;
+        g.time = Date.now();
+        g.info = res.info;
+        collapsed.delete(g.id);
+        if (!current()) db.chosen = fresh[0].id;
+        ok++;
+        bad += skipped;
+        log('Подписка обновлена, серверов — ' + fresh.length);
+      } catch (e) {
+        fail(e);
+      }
+    }
+    if (ok) {
+      change();
+      notify(
+        'Обновлено подписок — ' +
+          ok +
+          ' из ' +
+          groups.length +
+          (bad ? ' · пропущено ключей ' + bad : ''),
+      );
+    }
+    return !!ok;
+  } finally {
+    pending = false;
+    drawControl();
+    drawList();
+  }
+}
+function groupMenu(g) {
+  menu(g.name, [
+    ['pencil', 'Переименовать', () => rename(g)],
+    g.url && [
+      'refresh-cw',
+      'Обновить',
+      () => {
+        hide();
+        refresh([g]);
+      },
+    ],
+    g.url && ['copy', 'Копировать ссылку', () => copy(g.url)],
+    g.url && ['qr-code', 'QR-код подписки', () => showQR(g.url)],
+    [
+      'gauge',
+      'Тест пинга',
+      () => {
+        hide();
+        ping(g.nodes);
+      },
+    ],
+    [
+      'trash-2',
+      'Удалить группу',
+      () =>
+        confirmDel('Удалить «' + g.name + '» и все серверы в группе?', () => {
+          ensureIdle();
+          db.groups = db.groups.filter((x) => x !== g);
+          repair();
+        }),
+    ],
+  ]);
+}
+function repair() {
+  if (!current()) db.chosen = nodes()[0]?.id || '';
+}
+function rename(p) {
+  form('Переименовать', field('newname', 'Название', p.name), () => {
+    const t = $('newname').value.trim();
+    if (!t) throw Error('Укажите название');
+    p.name = t.slice(0, 150);
+    hide();
+    change();
+  });
+}
+async function copy(value) {
+  try {
+    await call('copy', { value });
+    hide();
+    notify('Скопировано в буфер обмена');
+  } catch (e) {
+    fail(e);
+  }
+}
+function showQR(s) {
+  try {
+    qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+    const code = qrcode(0, 'M');
+    code.addData(s);
+    code.make();
+    dialog(
+      'QR-код',
+      '<canvas id="qr"></canvas><p>Код содержит данные доступа. Показывайте его только на доверенных устройствах.</p>',
+    );
+    const c = $('qr'),
+      n = code.getModuleCount();
+    c.width = c.height = (n + 8) * 6;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.fillStyle = 'black';
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < n; j++) if (code.isDark(i, j)) ctx.fillRect((j + 4) * 6, (i + 4) * 6, 6, 6);
+  } catch {
+    notify('Не удалось создать QR-код. Скопируйте ссылку.');
+  }
+}
+function nodeMenu(g, p) {
+  menu(
+    p.name,
+    [
+      [
+        'star',
+        p.star ? 'Убрать из избранного' : 'В избранное',
+        () => {
+          p.star = !p.star;
+          hide();
+          change();
+        },
+      ],
+      ['pencil', 'Переименовать', () => rename(p)],
+      !g.url && [
+        'sliders-horizontal',
+        'Изменить ключ',
+        () =>
+          form('Изменить ключ', field('raw', 'Ключ или JSON', p.raw, '', 'area'), () => {
+            ensureIdle();
+            const a = Core.list($('raw').value);
+            if (a.nodes.length !== 1) throw Error('Нужен один сервер');
+            g.nodes[g.nodes.indexOf(p)] = { ...a.nodes[0], id: p.id, star: p.star };
+            delete pings[p.id];
+            hide();
+            change();
+          }),
+      ],
+      [
+        'gauge',
+        'Тест пинга',
+        () => {
+          hide();
+          ping([p]);
+        },
+      ],
+      ['copy', 'Копировать ключ', () => copy(p.raw)],
+      ['file-text', 'Копировать JSON', () => copy(JSON.stringify(Core.config(p, db.opts), null, 2))],
+      ['qr-code', 'Показать QR-код', () => showQR(p.raw)],
+      [
+        'trash-2',
+        'Удалить сервер',
+        () =>
+          confirmDel('Удалить «' + p.name + '»?', () => {
+            ensureIdle();
+            g.nodes = g.nodes.filter((x) => x !== p);
+            if (!g.nodes.length) db.groups = db.groups.filter((x) => x !== g);
+            repair();
+          }),
+      ],
+    ],
+    p.host + ':' + p.port + ' · ' + proto(p) + ' · ' + p.net,
+  );
+}
+
+function autoUpdate() {
+  if (!db.opts.auto || pending || st !== 'off' || document.hidden) return;
+  const gs = db.groups.filter(
+    (g) => g.url && Date.now() - g.time >= 43200000 && (!g.tried || Date.now() - g.tried > 3600000),
+  );
+  if (gs.length) {
+    gs.forEach((g) => (g.tried = Date.now()));
+    refresh(gs);
+  }
+}
+setInterval(autoUpdate, 60000);
+document.addEventListener('visibilitychange', autoUpdate);
+function settings() {
+  menu('Настройки', [
+    [
+      'route',
+      'Маршрутизация и DNS',
+      () =>
+        form(
+          'Маршрутизация',
+          field('domains', 'Домены напрямую', db.opts.bypass, 'example.org, example.net', 'area') +
+            '<div class="menu" style="margin-top:12px">' +
+            check('lan', 'Локальная сеть напрямую', db.opts.lan) +
+            '</div>' +
+            field('dns', 'DNS для TUN (IPv4)', db.opts.dns) +
+            '<p>По умолчанию трафик идёт через выбранный сервер. Исключения по доменам работают для распознанных адресов HTTP, TLS и QUIC.</p>',
+          () => {
+            ensureIdle();
+            const dns = $('dns').value.trim(),
+              bypass = $('domains').value.trim();
+            if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(dns) || dns.split('.').some((n) => +n > 255))
+              throw Error('Проверьте IPv4-адрес DNS');
+            if (
+              bypass &&
+              !bypass
+                .split(/[,\s]+/)
+                .filter(Boolean)
+                .every((s) => /^[a-z0-9.-]+$/i.test(s))
+            )
+              throw Error('Введите домены без https:// и путей');
+            Object.assign(db.opts, { dns, bypass, lan: $('lan').checked });
+            hide();
+            change();
+          },
+        ),
+    ],
+    android && [
+      'monitor',
+      'Исключения приложений',
+      () =>
+        form(
+          'Исключения приложений',
+          field(
+            'apps',
+            'Пакеты Android, которые идут напрямую',
+            db.opts.excluded,
+            'com.example.app',
+            'area',
+          ) +
+            '<p>По одному имени пакета на строку. Изменения вступят в силу при следующем подключении. Lumo всегда исключён для работы ядра.</p>',
+          () => {
+            ensureIdle();
+            const a = $('apps')
+              .value.trim()
+              .split(/[\s,]+/)
+              .filter(Boolean);
+            if (a.length > 150 || a.some((x) => !/^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(x)))
+              throw Error('Проверьте имена пакетов');
+            db.opts.excluded = [...new Set(a)].join('\n');
+            hide();
+            change();
+          },
+        ),
+    ],
+    [
+      'sliders-horizontal',
+      'Параметры подключения',
+      () =>
+        form(
+          'Подключение',
+          field('port', 'Локальный порт HTTP и SOCKS5', db.opts.port, '10818', 'number') +
+            '<div class="menu" style="margin-top:13px">' +
+            (!android
+              ? check('system', 'Использовать системный прокси в режиме Proxy', db.opts.system)
+              : '') +
+            check('auto', 'Автообновление каждые 12 ч при открытом приложении', db.opts.auto) +
+            '</div>' +
+            '<p>Локальный прокси доступен по адресу 127.0.0.1. ' +
+            (android
+              ? 'Для подключения используется VPN Android.'
+              : 'Режим TUN требует запуска Lumo от имени администратора.') +
+            '</p>',
+          () => {
+            ensureIdle();
+            const port = Number($('port').value);
+            if (!Number.isInteger(port) || port < 1024 || port > 65535)
+              throw Error('Задайте порт от 1024 до 65535');
+            Object.assign(db.opts, {
+              port,
+              system: !android && $('system').checked,
+              auto: $('auto').checked,
+            });
+            hide();
+            change();
+          },
+        ),
+    ],
+    ['sun', 'Оформление · ' + styles[db.opts.theme].name, appearance],
+    ['logs', 'Журнал событий', () => eventsDialog()],
+    ['info', 'О приложении', () => aboutDialog()],
+  ]);
+}
+async function ping(ps) {
+  ps = ps.filter((p) => p.type !== 'hysteria');
+  if (!ps.length) {
+    notify('Тест TCP для Hysteria 2 недоступен');
+    return;
+  }
+  if (checking || pending || !ps.length) return;
+  checking = true;
+  drawControl();
+  let index = 0,
+    ok = 0,
+    best = Infinity;
+  const worker = async () => {
+    while (index < ps.length) {
+      const p = ps[index++];
+      pings[p.id] = 0;
+      try {
+        const t = await call('ping', { host: p.host, port: p.port });
+        pings[p.id] = t;
+        if (t > 0) {
+          ok++;
+          best = Math.min(t, best);
+        }
+      } catch {
+        pings[p.id] = -1;
+      }
+    }
+  };
+  let timer = setInterval(drawList, 400);
+  try {
+    await Promise.all(Array.from({ length: Math.min(ps.length, 6) }, worker));
+    const msg = ok
+      ? 'Ответили ' + ok + ' из ' + ps.length + ' · минимум ' + best + ' мс'
+      : 'Нет ответа по TCP';
+    log(msg);
+    notify(msg);
+  } finally {
+    clearInterval(timer);
+    checking = false;
+    drawList();
+    drawControl();
+  }
+}
+async function runCheck(auto) {
+  const start = since;
+  checking = true;
+  drawControl();
+  try {
+    const t = await call('test', { port: db.opts.port });
+    if (st !== 'on' || since !== start) return;
+    lastCheck = 'ok';
+    const txt = 'Соединение работает · ' + t + ' мс';
+    log(txt);
+    if (!auto) notify(txt);
+  } catch (e) {
+    if (st === 'on' && since === start) {
+      lastCheck = 'error';
+      fail(e);
+    }
+  } finally {
+    checking = false;
+    drawControl();
+  }
+}
+async function toggle() {
+  if (st === 'busy' || (st !== 'on' && (pending || checking))) return;
+  if (st === 'on') {
+    try {
+      await call('stop');
+    } catch (e) {
+      fail(e);
+    }
+    return;
+  }
+  const p = current();
+  if (!p) {
+    addMenu();
+    return;
+  }
+  try {
+    const conf = Core.config(p, { ...db.opts, android });
+    st = 'busy';
+    drawControl();
+    await saving;
+    await call('start', {
+      value: JSON.stringify(conf),
+      mode: android ? 'tun' : db.opts.mode,
+      port: db.opts.port,
+      system: db.opts.system,
+      dns: db.opts.dns,
+      excluded: db.opts.excluded,
+    });
+  } catch (e) {
+    st = 'off';
+    drawControl();
+    fail(e);
+  }
+}
+$('items').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const g = db.groups.find((g) => g.id === b.closest('[data-g]')?.dataset.g);
+  const p = g?.nodes.find((p) => p.id === b.closest('[data-p]')?.dataset.p);
+  switch (b.dataset.act) {
+    case 'clear':
+      resetSearch();
+      break;
+    case 'add':
+      addMenu();
+      break;
+    case 'fold':
+      collapsed.has(g.id) ? collapsed.delete(g.id) : collapsed.add(g.id);
+      drawList();
+      break;
+    case 'select':
+      if (st !== 'off') {
+        notify('Отключитесь для смены сервера');
+        return;
+      }
+      db.chosen = p.id;
+      change();
+      break;
+    case 'node':
+      nodeMenu(g, p);
+      break;
+    case 'group':
+      groupMenu(g);
+      break;
+    case 'refresh':
+      refresh([g]);
+      break;
+    case 'ping':
+      ping(g.nodes);
+      break;
+  }
+};
+$('power').onclick = toggle;
+$('query').oninput = drawList;
+$('add').onclick = addMenu;
+$('prefs').onclick = settings;
+$('ping').onclick = () => (st === 'on' ? runCheck(false) : ping(nodes()));
+$('close').onclick = hide;
+$('veil').onclick = (e) => {
+  if (e.target === $('veil')) hide();
+};
+
+function sorting() {
+  menu(
+    'Сортировка',
+    [
+      ['default', 'Как в подписке'],
+      ['ping', 'По пингу'],
+      ['name', 'По названию'],
+      ['star', 'Избранное в начале'],
+    ].map(([k, t]) => [
+      db.opts.sort === k ? 'check' : 'list',
+      t,
+      () => {
+        db.opts.sort = k;
+        hide();
+        change();
+      },
+    ]),
+  );
+}
+$('mode').onchange = () => {
+  db.opts.mode = $('mode').value;
+  change();
+  if (db.opts.mode === 'tun') notify('Для TUN запустите Lumo от имени администратора');
+};
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') hide();
+  if (e.ctrlKey && e.key === 'v' && $('veil').hidden && document.activeElement !== $('query')) {
+    e.preventDefault();
+    call('paste')
+      .then((s) => importText(s))
+      .catch(fail);
+  }
+});
+$('selected').onclick = () => {
+  const p = current();
+  if (!p) return addMenu();
+  nodeMenu(
+    db.groups.find((g) => g.nodes.includes(p)),
+    p,
+  );
+};
+async function init() {
+  redraw();
+  try {
+    const data = await call('load');
+    if (data) {
+      db = JSON.parse(data);
+      db.opts = { ...defaultOpts, ...db.opts };
+      repair();
+      redraw();
+    }
+    const state = await call('status');
+    receive(state);
+    log('Lumo запущен');
+    autoUpdate();
+  } catch (e) {
+    fail(e);
+  }
+}
+const styles = {
+  dark: {
+    name: 'Импульс',
+    desc: 'Чёрный и зелёный · волны',
+    bg: '#08140d',
+    accent: '#76f694',
+    icon: 'activity',
+  },
+  blue: {
+    name: 'Глубина',
+    desc: 'Тёмно-синий · световые точки',
+    bg: '#071725',
+    accent: '#58caff',
+    icon: 'radio',
+  },
+  violet: {
+    name: 'Орбита',
+    desc: 'Фиолетовый · кольца и звёзды',
+    bg: '#181026',
+    accent: '#c19aff',
+    icon: 'circle',
+  },
+  amber: {
+    name: 'Закат',
+    desc: 'Графит и янтарь · горизонт',
+    bg: '#241609',
+    accent: '#ffb45c',
+    icon: 'sun',
+  },
+  light: {
+    name: 'Свет',
+    desc: 'Светлый · мягкие переливы',
+    bg: '#f0f8f3',
+    accent: '#13834c',
+    icon: 'zap',
+  },
+};
+function appearance() {
+  const choices = Object.entries(styles)
+    .map(
+      ([k, a]) =>
+        '<button class="styleChoice" data-style="' +
+        k +
+        '" aria-pressed="' +
+        (k === db.opts.theme) +
+        '"><span class="sample" style="background:' +
+        a.bg +
+        ';color:' +
+        a.accent +
+        '">' +
+        ico(a.icon) +
+        '</span><span class="flex">' +
+        a.name +
+        '<small>' +
+        a.desc +
+        '</small></span>' +
+        ico(k === db.opts.theme ? 'circle-check' : 'circle') +
+        '</button>',
+    )
+    .join('');
+  dialog(
+    'Оформление',
+    '<div class="menu">' +
+      choices +
+      '</div><div class="menu" style="margin-top:14px">' +
+      check('motion', 'Анимация фона и таймера', db.opts.motion) +
+      '</div><button id="ready" class="primary">Готово</button>',
+  );
+  document.querySelectorAll('.styleChoice').forEach(
+    (button) =>
+      (button.onclick = () => {
+        db.opts.theme = button.dataset.style;
+        change();
+        appearance();
+      }),
+  );
+  $('motion').onchange = () => {
+    db.opts.motion = $('motion').checked;
+    change();
+  };
+  $('ready').onclick = hide;
+}
+init();
+
+function eventsDialog() {
+  dialog(
+    'Журнал событий',
+    logs.map(([t, m]) => '<div class="log">' + esc(t) + '　<b>' + esc(m) + '</b></div>').join('') ||
+      '<p>Событий пока нет.</p>',
+  );
+}
+function aboutDialog() {
+  dialog(
+    'Lumo 1.0',
+    '<p>Клиент Xray 26.12.22 для ' +
+      (android ? 'Android' : 'Windows x64') +
+      '. Серверы и подписки добавляет пользователь.</p><p>Тест пинга измеряет время TCP-соединения с портом сервера. После запуска ядра Lumo проверяет доступ через прокси запросом к https://www.gstatic.com/generate_204. Отсутствие ответа может означать, что тестовый адрес недоступен.</p><p>Профили хранятся на устройстве. Не передавайте ключи или QR-коды посторонним.</p><p>Компоненты Xray-core, AndroidLibXrayLite, WebView2, Lucide, flag-icons, ZXing, jsQR, QR Code Generator. Тексты лицензий входят в комплект.</p>',
+  );
+}
+
+function quota(s) {
+  const x = Object.fromEntries(s.split(';').map((k) => k.trim().split('=')));
+  const used = (Number(x.upload) || 0) + (Number(x.download) || 0),
+    total = Number(x.total);
+  const bar =
+    total > 0
+      ? '<span class="meter"><i style="--used:' +
+        Math.min(100, (100 * used) / total) +
+        '"></i><span>' +
+        Number((used / 1073741824).toFixed(2)) +
+        ' ГБ / ' +
+        Number((total / 1073741824).toFixed(1)) +
+        ' ГБ</span></span>'
+      : '';
+  return (
+    '<div class="quota row">' +
+    ico('info') +
+    bar +
+    (Number(x.expire) > 0
+      ? '<span>Истекает ' + new Date(+x.expire * 1000).toLocaleDateString('ru-RU') + '</span>'
+      : '') +
+    '</div>'
+  );
+}
+
+$('home').onclick = () => {
+  resetSearch();
+  hide();
+  $('items').scrollTop = 0;
+  document.querySelector('main').scrollTop = 0;
+  document.body.classList.remove('expanded');
+};
+$('events').onclick = eventsDialog;
+
+$('pingAll').onclick = () => ping(nodes());
+$('sort').onclick = () =>
+  menu('Серверы', [
+    ['arrow-down-up', 'Сортировка', sorting],
+    [
+      'zap',
+      'Выбрать по пингу',
+      async () => {
+        hide();
+        try {
+          ensureIdle();
+          if (checking || pending) return;
+          const ps = nodes().filter((p) => p.type !== 'hysteria');
+          if (!ps.length) throw Error('Нет серверов для теста TCP');
+          await ping(ps);
+          const best = ps
+            .filter((p) => pings[p.id] > 0 && nodes().includes(p))
+            .sort((x, y) => pings[x.id] - pings[y.id])[0];
+          if (best && st === 'off') {
+            db.chosen = best.id;
+            resetSearch();
+            change();
+            notify('Выбран сервер с пингом ' + pings[best.id] + ' мс');
+          }
+        } catch (e) {
+          fail(e);
+        }
+      },
+    ],
+    [
+      'star',
+      filterStar ? 'Показать все серверы' : 'Только избранные',
+      () => {
+        filterStar = !filterStar;
+        hide();
+        drawList();
+      },
+    ],
+    db.groups.some((g) => g.url) && [
+      'refresh-cw',
+      'Обновить подписки',
+      () => {
+        hide();
+        refresh(db.groups.filter((g) => g.url));
+      },
+    ],
+    ['plus', 'Добавить', addMenu],
+  ]);
