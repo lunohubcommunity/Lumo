@@ -51,7 +51,7 @@ class Lumo:Form {
   }
  }
  Lumo(){
-  Text="Lumo 1.0";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="Lumo 1.1";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(20,22,27);
   StartPosition=FormStartPosition.CenterScreen;
   double ratio;
@@ -171,18 +171,44 @@ class Lumo:Form {
    catch{return -1;}
   }
  }
+ // Never send the registry value itself. Each subscription host gets its own pseudonym.
+ static string DeviceId(string machine,string host){
+  if(String.IsNullOrWhiteSpace(machine))throw new InvalidOperationException();
+  using(var sha=SHA256.Create()){
+   var bytes=Encoding.UTF8.GetBytes("app.lumo.client/v1\n"+host.ToLowerInvariant()+"\n"+machine);
+   return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
+  }
+ }
+ static void SubscriptionHeaders(HttpWebRequest req){
+  var machine=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Cryptography","MachineGuid",null) as string;
+  req.Headers["X-HWID"]=DeviceId(machine,req.RequestUri.IdnHost);
+  req.Headers["X-Device-OS"]="Windows";
+  req.Headers["X-Device-Model"]="PC x64";
+  string build=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion","CurrentBuildNumber",null) as string;
+  int b;
+  if(Int32.TryParse(build,out b))req.Headers["X-Ver-OS"]=b>=22000?"11":"10";
+ }
+ static string DeviceStatus(WebHeaderCollection h){
+  Func<string,bool> yes=k=>String.Equals(h[k],"true",StringComparison.OrdinalIgnoreCase)||h[k]=="1";
+  if(yes("x-hwid-max-devices-reached")||yes("x-hwid-limit"))return "limit";
+  return yes("x-hwid-not-supported")?"unsupported":null;
+ }
  static object Fetch(Request r,bool check){
   Uri u;
   if(!Uri.TryCreate(check?"https://www.gstatic.com/generate_204":r.url,UriKind.Absolute,out u)||u.Scheme!="https"||!String.IsNullOrEmpty(u.UserInfo))throw new Exception("Нужна ссылка HTTPS");
   var sw=Stopwatch.StartNew();
+  var origin=u.GetLeftPart(UriPartial.Authority);
   try{
    for(int i=0;i<5;i++){
     var req=(HttpWebRequest)WebRequest.Create(u);
     req.AllowAutoRedirect=false;req.Timeout=check?9000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
-    req.UserAgent="Lumo/1.0 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    req.UserAgent="Lumo/1.1 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    if(!check&&u.GetLeftPart(UriPartial.Authority)==origin)SubscriptionHeaders(req);
     req.Proxy=check?new WebProxy("http://127.0.0.1:"+r.port,false):null;
     using(var res=(HttpWebResponse)req.GetResponse()){
      if(check){if((int)res.StatusCode!=204)throw new Exception();return Math.Max(1,(int)sw.ElapsedMilliseconds);}
+     var device=DeviceStatus(res.Headers);
+     if(device!=null)return new{device};
      if((int)res.StatusCode>=300){
       u=new Uri(u,res.Headers["Location"]);if(u.Scheme!="https"||u.UserInfo.Length!=0)throw new Exception();continue;
      }
@@ -191,6 +217,13 @@ class Lumo:Form {
       while((n=stream.Read(buf,0,buf.Length))>0){if(ms.Length+n>2000000)throw new Exception();ms.Write(buf,0,n);}
       return new{body=Encoding.UTF8.GetString(ms.ToArray()),title=res.Headers["profile-title"],info=res.Headers["subscription-userinfo"]};
      }
+    }
+   }
+  }catch(WebException e){
+   using(var error=e.Response){
+    if(!check&&error!=null){
+     var device=DeviceStatus(error.Headers);
+     if(device!=null)return new{device};
     }
    }
   }catch{}

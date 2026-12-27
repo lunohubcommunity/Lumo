@@ -180,8 +180,28 @@ public final class MainActivity extends Activity {
    chooser.onReceiveValue(uri!=null&&"content".equals(uri.getScheme())?new Uri[]{uri}:null);chooser=null;
   }
  }
- static Object download(JSONObject r,boolean check)throws Exception{
+ static String deviceId(String androidId,String host)throws Exception{
+  if(androidId==null||androidId.isEmpty())throw new IOException();
+  String input="app.lumo.client/v1\n"+host.toLowerCase(java.util.Locale.ROOT)+"\n"+androidId;
+  byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+  StringBuilder hex=new StringBuilder(64);
+  for(byte b:hash)hex.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
+  return hex.toString();
+ }
+ void subscriptionHeaders(HttpURLConnection c)throws Exception{
+  String id=android.provider.Settings.Secure.getString(getContentResolver(),android.provider.Settings.Secure.ANDROID_ID);
+  c.setRequestProperty("X-HWID",deviceId(id,java.net.IDN.toASCII(c.getURL().getHost())));
+  c.setRequestProperty("X-Device-OS","Android");
+  c.setRequestProperty("X-Ver-OS",Build.VERSION.RELEASE.replaceAll("[^ -~]",""));
+  c.setRequestProperty("X-Device-Model",Build.MODEL.replaceAll("[^ -~]","").trim());
+ }
+ static boolean flag(HttpURLConnection c,String key){
+  String value=c.getHeaderField(key);
+  return "true".equalsIgnoreCase(value)||"1".equals(value);
+ }
+ Object download(JSONObject r,boolean check)throws Exception{
   URL url=new URL(check?"https://www.gstatic.com/generate_204":r.getString("url"));
+  String origin=url.getAuthority();
   long start=SystemClock.elapsedRealtime();
   for(int n=0;n<5;n++){
    if(!"https".equals(url.getProtocol())||url.getUserInfo()!=null)throw new IOException();
@@ -189,10 +209,13 @@ public final class MainActivity extends Activity {
    HttpURLConnection c=(HttpURLConnection)url.openConnection(proxy);
    try{
     c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-    c.setRequestProperty("User-Agent","Lumo/1.0 (Android; Xray)");
+    c.setRequestProperty("User-Agent","Lumo/1.1 (Android; Xray)");
+    if(!check&&origin.equalsIgnoreCase(url.getAuthority()))subscriptionHeaders(c);
     c.setConnectTimeout(check?8500:15000);c.setReadTimeout(check?8500:15000);
     int status=c.getResponseCode();
     if(check){if(status!=204)throw new IOException();return Math.max(1,SystemClock.elapsedRealtime()-start);}
+    if(flag(c,"x-hwid-max-devices-reached")||flag(c,"x-hwid-limit"))return new JSONObject().put("device","limit");
+    if(flag(c,"x-hwid-not-supported"))return new JSONObject().put("device","unsupported");
     if(status>=300&&status<400){url=new URL(url,c.getHeaderField("Location"));continue;}
     if(status!=200)throw new IOException();
     try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){

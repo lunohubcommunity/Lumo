@@ -176,6 +176,27 @@ const Core = (() => {
     if (!nodes.length) throw Error(error?.message || 'Нет доступных серверов');
     return { nodes, skipped };
   }
+  function deviceNotice(name) {
+    if (/(?:лимит устройств (?:достигнут|исчерпан|превышен)|(?:превышен|достигнут|исчерпан) лимит устройств|device limit (?:reached|exceeded))/i.test(name))
+      return 'limit';
+    if (/(?:нужна|требуется) проверка устройств|device verification required|hwid (?:is )?(?:required|not supported)/i.test(name))
+      return 'unsupported';
+    return '';
+  }
+  function subscription(res) {
+    const reason = res.device;
+    const data = reason ? { nodes: [] } : list(res.body);
+    const nodes = data.nodes.filter((p) => !deviceNotice(p.name));
+    if (!nodes.length) {
+      const limit = reason === 'limit' || data.nodes.some((p) => deviceNotice(p.name) === 'limit');
+      const error = Error(limit
+        ? 'Достигнут лимит устройств. Освободите место в кабинете провайдера или обратитесь в поддержку.'
+        : 'Провайдер не подтвердил HWID. Проверьте список устройств и поддержку Lumo у провайдера.');
+      error.device = true;
+      throw error;
+    }
+    return { nodes, skipped: data.skipped + data.nodes.length - nodes.length };
+  }
   function outbound(p) {
     const { type, net, q, key, host, port, security } = p;
     const a = { address: host, port },
@@ -294,6 +315,6 @@ const Core = (() => {
       routing: { domainStrategy: 'AsIs', rules },
     };
   }
-  return { parse, list, config, un64, outbound };
+  return { parse, list, config, un64, outbound, subscription, deviceNotice };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

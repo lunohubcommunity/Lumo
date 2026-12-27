@@ -217,7 +217,7 @@ function drawList() {
         (!filterStar || p.star) &&
         [p.name, p.host, p.type, p.net, g.name].join(' ').toLowerCase().includes(q),
     );
-    if (!ps.length) continue;
+    if (!ps.length && (!g.deviceMessage || filterStar || (q && !g.name.toLowerCase().includes(q)))) continue;
     if (db.opts.sort === 'ping')
       ps.sort((a, b) => (pings[a.id] > 0 ? pings[a.id] : 1e6) - (pings[b.id] > 0 ? pings[b.id] : 1e6));
     if (db.opts.sort === 'name') ps.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
@@ -234,10 +234,14 @@ function drawList() {
       groupInfo(g) +
       '</span></button>' +
       (g.url ? btn('refresh', 'refresh-cw', 'Обновить') : '') +
-      btn('ping', 'gauge', 'Проверить пинг') +
+      (g.nodes.length ? btn('ping', 'gauge', 'Проверить пинг') : '') +
       btn('group', 'ellipsis', 'Действия с группой') +
       '</div>';
     if (g.info) html += quota(g.info);
+    if (g.deviceMessage && !fold)
+      html += '<div class="hwid-note" role="status">' + esc(g.deviceMessage) +
+        '<button data-act="refresh"' + (pending ? ' disabled' : '') + '>' +
+        (pending ? 'Обновляем…' : 'Обновить подписку') + '</button></div>';
     if (!fold)
       for (const p of ps) {
         const t = pings[p.id],
@@ -425,7 +429,7 @@ function inputForm(k, s = '') {
       ) +
       '<p>' +
       (url
-        ? 'Список загрузится с адреса вашего провайдера.'
+        ? 'При загрузке и обновлении Lumo отправит провайдеру HWID для этого домена, модель устройства и версию ОС. Провайдер может учесть устройство в лимите.'
         : k === 'json'
           ? 'Импортируется первый поддерживаемый прокси из каждой конфигурации. Правила и входящие порты задаёт Lumo.'
           : 'VLESS, VMess, Trojan, Shadowsocks, SOCKS5 и Hysteria 2. Каждый ключ с новой строки.') +
@@ -528,7 +532,7 @@ async function refresh(groups) {
     for (const g of groups) {
       try {
         const res = await call('fetch', { url: g.url });
-        const { nodes: ps, skipped } = Core.list(res.body);
+        const { nodes: ps, skipped } = Core.subscription(res);
         const old = new Map(g.nodes.map((p) => [p.raw, p]));
         const fresh = ps.map((p) => old.get(p.raw) || { ...p, id: id() });
         if (!db.groups.includes(g)) {
@@ -541,6 +545,7 @@ async function refresh(groups) {
           db.groups.push(g);
         }
         g.nodes = fresh;
+        delete g.deviceMessage;
         g.time = Date.now();
         g.info = res.info;
         collapsed.delete(g.id);
@@ -549,6 +554,11 @@ async function refresh(groups) {
         bad += skipped;
         log('Подписка обновлена, серверов — ' + fresh.length);
       } catch (e) {
+        if (e.device && db.groups.includes(g)) {
+          g.deviceMessage = e.message;
+          collapsed.delete(g.id);
+          persist();
+        }
         fail(e);
       }
     }
@@ -1007,6 +1017,13 @@ async function init() {
     if (data) {
       db = JSON.parse(data);
       db.opts = { ...defaultOpts, ...db.opts };
+      for (const g of db.groups) {
+        if (!g.url) continue;
+        const valid = g.nodes.filter((p) => !Core.deviceNotice(p.name));
+        if (!valid.length && g.nodes.length)
+          g.deviceMessage = 'В Lumo появилась проверка устройства. Обновите подписку, чтобы передать провайдеру HWID и запросить серверы.';
+        g.nodes = valid;
+      }
       repair();
       redraw();
     }
@@ -1111,9 +1128,10 @@ function eventsDialog() {
 }
 function aboutDialog() {
   dialog(
-    'Lumo 1.0',
+    'Lumo 1.1',
     '<p>Клиент Xray 26.12.22 для ' +
       (android ? 'Android' : 'Windows x64') +
+      '. Для подписок Lumo передаёт провайдеру модель, ОС и отдельный HWID для его домена. Исходный системный идентификатор остаётся на устройстве' +
       '. Серверы и подписки добавляет пользователь.</p><p>Тест пинга измеряет время TCP-соединения с портом сервера. После запуска ядра Lumo проверяет доступ через прокси запросом к https://www.gstatic.com/generate_204. Отсутствие ответа может означать, что тестовый адрес недоступен.</p><p>Профили хранятся на устройстве. Не передавайте ключи или QR-коды посторонним.</p><p>Компоненты Xray-core, AndroidLibXrayLite, WebView2, Lucide, flag-icons, ZXing, jsQR, QR Code Generator. Тексты лицензий входят в комплект.</p>',
   );
 }
