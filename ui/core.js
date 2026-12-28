@@ -29,7 +29,7 @@ const Core = (() => {
       tls = t.tlsSettings || {},
       r = t.realitySettings || {},
       net = t.network || 'tcp',
-      v = t[net + 'Settings'] || {};
+      v = t[net + 'Settings'] || (net === 'splithttp' && t.xhttpSettings) || {};
     return {
       type: o.protocol === 'shadowsocks' ? 'ss' : o.protocol,
       host: a.address,
@@ -54,6 +54,7 @@ const Core = (() => {
         serviceName: v.serviceName,
         authority: v.authority,
         mode: v.mode,
+        extra: ['xhttp','splithttp'].includes(net) ? JSON.stringify(v.extra || v) : undefined,
       },
     };
   }
@@ -197,6 +198,33 @@ const Core = (() => {
     }
     return { nodes, skipped: data.skipped + data.nodes.length - nodes.length };
   }
+  function xhttpOptions(q, path) {
+    let extra = {};
+    if (q.extra) {
+      if (q.extra.length > 32768) throw Error('Слишком много параметров XHTTP');
+      try { extra = JSON.parse(q.extra); }
+      catch { throw Error('Проверьте параметры extra в профиле XHTTP'); }
+      if (!extra || typeof extra !== 'object' || Array.isArray(extra))
+        throw Error('Некорректный формат XHTTP');
+    }
+    const opts = { path, host: q.host || '', mode: q.mode || extra.mode || 'auto' };
+    // Import transport parameters only. Do not merge arbitrary settings into the Xray config.
+    const copy = (source, target, keys) => {
+      for (const k of keys.split(' ')) {
+        const v = source[k];
+        if (v == null) continue;
+        if (!['number','boolean','string'].includes(typeof v) || /[\r\n\0]/.test(String(v)))
+          throw Error('Некорректное значение параметра XHTTP');
+        target[k] = v;
+      }
+    };
+    copy(extra, opts, 'xPaddingBytes xPaddingObfsMode xPaddingKey xPaddingHeader xPaddingPlacement xPaddingMethod uplinkHTTPMethod sessionIDPlacement sessionIDKey sessionIDTable sessionIDLength seqPlacement seqKey uplinkDataPlacement uplinkDataKey uplinkChunkSize noGRPCHeader noSSEHeader scMaxEachPostBytes scMinPostsIntervalMs scMaxBufferedPosts scStreamUpServerSecs serverMaxHeaderBytes');
+    if (extra.xmux) {
+      opts.xmux = {};
+      copy(extra.xmux, opts.xmux, 'maxConcurrency maxConnections cMaxReuseTimes hMaxRequestTimes hMaxReusableSecs hKeepAlivePeriod');
+    }
+    return opts;
+  }
   function outbound(p) {
     const { type, net, q, key, host, port, security } = p;
     const a = { address: host, port },
@@ -245,7 +273,7 @@ const Core = (() => {
     if (net === 'ws' || net === 'httpupgrade')
       streamSettings[net + 'Settings'] = { path, host: q.host || '' };
     if (net === 'xhttp' || net === 'splithttp')
-      streamSettings.xhttpSettings = { path, host: q.host || '', mode: q.mode || 'auto' };
+      streamSettings.xhttpSettings = xhttpOptions(q, path);
     if (net === 'grpc')
       streamSettings.grpcSettings = {
         serviceName: q.serviceName || '',
@@ -321,12 +349,30 @@ const Core = (() => {
       );
       outbounds.push({ tag: 'dns-out', protocol: 'dns', settings: {} });
     }
+    const routing = { domainStrategy: 'AsIs', rules };
+    let observatory;
+    if (opt.backupProfile && opt.backupProfile !== p) {
+      const backup = outbound(opt.backupProfile);
+      backup.tag = 'reserve';
+      outbounds.push(backup);
+      // Use one primary until the observatory detects an outage. Never fail over to freedom.
+      routing.balancers = [{
+        tag: 'resilient', selector: ['proxy'], strategy: { type: 'random' }, fallbackTag: 'reserve',
+      }];
+      if (encryptedDNS) rules[0] = {type:'field',inboundTag:['lumo-resolver'],balancerTag:'resilient'};
+      rules.push({ type:'field', network:'tcp,udp', balancerTag:'resilient' });
+      observatory = {
+        subjectSelector: ['proxy'], probeURL: 'https://www.gstatic.com/generate_204',
+        probeInterval: '20s', enableConcurrency: true,
+      };
+    }
     return {
+      ...(observatory ? {observatory} : {}),
       ...(encryptedDNS ? { dns: { tag: 'lumo-resolver', servers: ['https://1.1.1.1/dns-query'] } } : {}),
       log: { loglevel: 'warning' },
       inbounds,
       outbounds,
-      routing: { domainStrategy: 'AsIs', rules },
+      routing,
     };
   }
   return { parse, list, config, un64, outbound, subscription, deviceNotice };

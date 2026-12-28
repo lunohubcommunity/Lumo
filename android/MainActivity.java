@@ -164,12 +164,12 @@ public final class MainActivity extends Activity {
  }
  void launch(JSONObject r){
   try{
-   Tunnel.errorMessage=null;Tunnel.state="busy";
+   Tunnel.errorMessage=null;Tunnel.state="busy";Tunnel.reserveId=r.optString("reserveId","");
    Intent i=new Intent(this,Tunnel.class).putExtra("config",r.getString("value")).putExtra("dns",r.getString("dns")).putExtra("excluded",r.optString("excluded",""));
    startForegroundService(i);reply(r,true,null);
    if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
     requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},23);
-  }catch(Exception e){Tunnel.state="off";reply(r,null,"Не удалось запустить VPN");}
+  }catch(Exception e){Tunnel.state="off";Tunnel.reserveId="";reply(r,null,"Не удалось запустить VPN");}
  }
  @Override public void onRequestPermissionsResult(int code,String[] names,int[] results){
   super.onRequestPermissionsResult(code,names,results);
@@ -220,7 +220,7 @@ public final class MainActivity extends Activity {
    HttpURLConnection c=(HttpURLConnection)url.openConnection(proxy);
    try{
     c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-    c.setRequestProperty("User-Agent","Lumo/1.2 (Android; Xray)");
+    c.setRequestProperty("User-Agent","Lumo/1.3 (Android; Xray)");
     if(!check&&origin.equalsIgnoreCase(url.getAuthority()))subscriptionHeaders(c);
     c.setConnectTimeout(check?6000:15000);c.setReadTimeout(check?6000:15000);
     int status=c.getResponseCode();

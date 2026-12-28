@@ -1,10 +1,10 @@
 ﻿[Setup]
 AppId=LumoClient.Windows.x64
 AppName=Lumo
-AppVersion=1.2
-AppVerName=Lumo 1.2
+AppVersion=1.3
+AppVerName=Lumo 1.3
 AppPublisher=Lumo
-VersionInfoVersion=1.2.0.0
+VersionInfoVersion=1.3.0.0
 VersionInfoDescription=Установка Lumo
 VersionInfoCompany=Lumo
 DefaultDirName={localappdata}\Programs\Lumo
@@ -38,7 +38,7 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Messages]
 WelcomeLabel1=Установка Lumo
-WelcomeLabel2=Мастер установит Lumo 1.2 для вашей учётной записи Windows.%n%nДля работы приложения нужны .NET Framework 4.8 и Microsoft Edge WebView2. Для подключения понадобится ключ сервера или ссылка на подписку.%n%nНажмите «Далее», чтобы выбрать папку установки.
+WelcomeLabel2=Мастер установит Lumo 1.3 для вашей учётной записи Windows.%n%nДля работы приложения нужны .NET Framework 4.8 и Microsoft Edge WebView2. Для подключения понадобится ключ сервера или ссылка на подписку.%n%nНажмите «Далее», чтобы выбрать папку установки.
 FinishedHeadingLabel=Lumo установлен
 FinishedLabel=Откройте Lumo и добавьте ключ сервера или ссылку на подписку. Если у вас уже есть сохранённые профили, они останутся в приложении.
 

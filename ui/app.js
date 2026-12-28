@@ -11,6 +11,7 @@ let seq = 0,
   checking = false,
   selecting = null,
   switching = false,
+  reserveNode = null,
   lastCheck = '',
   pending = false;
 const defaultOpts = {
@@ -24,6 +25,7 @@ const defaultOpts = {
   dns: '1.1.1.1',
   auto: false,
   smart: false,
+  reserve: true,
   doh: true,
   monitor: true,
   sort: 'default',
@@ -84,6 +86,8 @@ function receive(m) {
     const before = st;
     st = m.state;
     since = m.since || 0;
+    if (st === 'off') reserveNode = null;
+    else if (m.reserveId) reserveNode = nodes().find(node => node.id === m.reserveId) || null;
     if (before !== st) {
       lastCheck = '';
       checkSerial++;
@@ -195,7 +199,7 @@ function drawControl() {
     '<span class="flex"><span class="ell srvname">' +
     (p ? label(p) : 'Сервер не выбран') +
     '</span><small class="ell">' +
-    (p ? sub(p) : 'Добавьте подписку или ключ') +
+    (p ? on && reserveNode ? 'Авто · резерв — ' + esc(reserveNode.name) : sub(p) : 'Добавьте подписку или ключ') +
     '</small></span>' +
     ico('chevron-right');
   $('pingLabel').textContent = checking ? 'Проверка' : on ? 'Связь' : 'Пинг';
@@ -822,7 +826,9 @@ function settings() {
               : '') +
             check('auto', 'Автообновление подписок каждые 12 ч', db.opts.auto) +
             check('monitor', 'Проверять связь каждые 45 с при открытом приложении', db.opts.monitor) +
+            check('reserve', 'Резервный сервер в режиме «Авто»', db.opts.reserve) +
             '</div>' +
+            '<p>При сбое основного сервера новые соединения могут пойти через резерв из этой же группы. Внешний IP может измениться. В этом режиме ядро проверяет основной сервер каждые 20 секунд.</p>' +
             '<p>Локальный прокси доступен по адресу 127.0.0.1. ' +
             (android
               ? 'Для подключения используется VPN Android.'
@@ -838,6 +844,7 @@ function settings() {
               system: !android && $('system').checked,
               auto: $('auto').checked,
               monitor: $('monitor').checked,
+              reserve: $('reserve').checked,
             });
             hide();
             change();
@@ -919,7 +926,7 @@ async function runCheck(auto) {
     const times = [a,b].filter(t => t > 0);
     lastCheck = !owned ? 'proxy' : times.length === 2 ? 'ok' : times.length ? 'partial' : 'error';
     if (times.length) failedTests.delete(db.chosen);
-    else failedTests.add(db.chosen);
+    else if (!reserveNode) failedTests.add(db.chosen);
     drawList();
     const txt = !owned ? 'Системный прокси изменён. Проверьте другой VPN и переподключитесь.'
       : times.length === 0 ? 'Оба теста без ответа. Проверьте сеть или выберите другой сервер.'
@@ -941,6 +948,9 @@ async function chooseBest(p, skipId) {
   redraw();
   try {
     const found = await selectServer(group.nodes.filter(node => node.id !== skipId), {
+      preferred: p.id,
+      reserve: db.opts.reserve,
+      cleanup: () => android ? Promise.resolve() : call('cancelProbes'),
       cancelled: () => job.cancel || st !== 'off',
       ping: node => call('ping', { host: node.host, port: node.port }),
       result: (node, t) => { pings[node.id] = t; },
@@ -956,10 +966,13 @@ async function chooseBest(p, skipId) {
     });
     if (job.cancel || !found || st !== 'off') return;
     failedTests.delete(found.candidate.id);
+    reserveNode = found.reserve || null;
+    if (reserveNode) failedTests.delete(reserveNode.id);
     db.chosen = found.candidate.id;
     resetSearch();
     persist();
     log('Автоподбор · проверка через сервер за ' + found.ms + ' мс');
+    if (db.opts.reserve) log(reserveNode ? 'Подготовлен резервный сервер' : 'Доступен один проверенный сервер');
     return found.candidate;
   } finally {
     selecting = null;
@@ -972,7 +985,6 @@ async function toggle(skipId) {
     selecting.cancel = true;
     selecting.text = 'Отмена…';
     drawControl();
-    if (!android) await call('stop').catch(fail);
     return;
   }
   if (st === 'busy' || (st !== 'on' && (pending || checking))) return;
@@ -995,7 +1007,7 @@ async function toggle(skipId) {
       p = await chooseBest(p, skipId);
       if (!p) return;
     }
-    const conf = Core.config(p, { ...db.opts, android });
+    const conf = Core.config(p, { ...db.opts, android, backupProfile: db.opts.smart ? reserveNode : null });
     st = 'busy';
     drawControl();
     await saving;
@@ -1004,11 +1016,13 @@ async function toggle(skipId) {
       mode: android ? 'tun' : db.opts.mode,
       port: db.opts.port,
       system: db.opts.system,
+      reserveId: reserveNode?.id || '',
       dns: db.opts.dns,
       excluded: db.opts.excluded,
     });
   } catch (e) {
     st = 'off';
+    reserveNode = null;
     drawControl();
     fail(e);
   }
@@ -1080,7 +1094,7 @@ $('smart').onclick = () => {
   db.opts.smart = !db.opts.smart;
   change();
   notify(db.opts.smart
-    ? 'Автоподбор в текущей группе включён. Нажмите кнопку подключения.'
+    ? db.opts.reserve ? 'Авто с резервом в текущей группе. При сбое внешний IP может измениться.' : 'Автоподбор в текущей группе включён. Нажмите кнопку подключения.'
     : 'Включён ручной выбор сервера');
 };
 $('query').oninput = drawList;
@@ -1251,7 +1265,7 @@ function eventsDialog() {
 }
 function aboutDialog() {
   dialog(
-    'Lumo 1.2',
+    'Lumo 1.3',
     '<p>Клиент Xray 26.12.22 для ' +
       (android ? 'Android' : 'Windows x64') +
       '. Для подписок Lumo передаёт провайдеру модель, ОС и отдельный HWID для его домена. Исходный системный идентификатор остаётся на устройстве' +
@@ -1305,7 +1319,7 @@ $('sort').onclick = () =>
         try {
           ensureIdle();
           if (checking || pending) return;
-          const ps = nodes().filter((p) => p.type !== 'hysteria');
+          const ps = nodes().filter((p) => p.type !== 'hysteria' && p.net !== 'kcp');
           if (!ps.length) throw Error('Нет серверов для теста TCP');
           await ping(ps);
           const best = ps

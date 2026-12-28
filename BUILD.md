@@ -25,7 +25,10 @@ node tests/validate.js .build/Lumo/xray.exe
 node tests/hwid.js
 node tests/select.js
 node tests/traffic.js .build/Lumo
+node tests/reserve.js .build/Lumo
 ```
+
+Для теста reserve.js нужен интернет. Он запускает локальные серверы, намеренно останавливает один из них и проверяет возврат трафика после восстановления. Служба проверки соединения Xray делает HTTPS-запрос к www.gstatic.com.
 
 Подключение клиентского ядра передаётся через стандартный ввод на Windows и интерфейс AndroidLibXrayLite на Android. Тестовые ключи из tests не попадают в установочные пакеты.
 

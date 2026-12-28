@@ -1,7 +1,8 @@
 'use strict';
-// Measure unique TCP endpoints in parallel, then verify the actual proxy one at a time.
+// TCP is only a shortlist. Confirm that the server actually carries HTTPS.
 async function selectServer(pool, io) {
-  const tcp = new Map(), udp = [];
+  const tcp = new Map(),
+    udp = [];
   for (const p of pool) {
     if (p.type === 'hysteria' || p.net === 'kcp') {
       udp.push(p);
@@ -11,48 +12,111 @@ async function selectServer(pool, io) {
     if (!tcp.has(key)) tcp.set(key, []);
     tcp.get(key).push(p);
   }
-  const endpoints = [...tcp.values()], ready = [];
-  let next = 0, done = 0;
-  const deadline = Date.now() + 4800;
+  const endpoints = [...tcp.values()],
+    ready = [];
+  let next = 0,
+    done = 0;
+  const deadline = Date.now() + 3600;
+  let closed = false;
+  const stopped = () => closed || io.cancelled();
   const worker = async () => {
-    while (!io.cancelled() && next < endpoints.length && Date.now() < deadline) {
+    while (!stopped() && next < endpoints.length && Date.now() < deadline) {
       const peers = endpoints[next++];
       let delay;
-      try { delay = await io.ping(peers[0]); } catch { delay = -1; }
-      if (io.cancelled()) return;
+      try {
+        delay = await io.ping(peers[0]);
+      } catch {
+        delay = -1;
+      }
+      if (stopped()) return;
       for (const p of peers) io.result(p, delay);
       if (delay > 0) ready.push({ peers, delay });
       io.progress('Пинг · ' + ++done + ' из ' + endpoints.length);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(8, endpoints.length) }, worker));
+  const all = Promise.all(Array.from({ length: Math.min(8, endpoints.length) }, worker));
+  {
+    let ended = false;
+    all.then(() => {
+      ended = true;
+    });
+    const until = Date.now() + 750;
+    while (
+      !ended &&
+      !io.cancelled() &&
+      Date.now() < deadline &&
+      (Date.now() < until || (ready.length < 2 && !udp.length))
+    ) {
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    closed = true;
+  }
   if (io.cancelled()) return;
-  ready.sort((a,b) => a.delay - b.delay);
-  const ranked = ready.map(x => x.peers[0]);
+  ready.sort((a, b) => a.delay - b.delay);
+  const ranked = ready.map((x) => x.peers[0]);
   // UDP profiles cannot be ranked via TCP. Reserve a place for a real connection test.
   ranked.splice(2, 0, ...udp.slice(0, 1));
-  ranked.push(...ready.flatMap(x => x.peers.slice(1)), ...udp.slice(1));
-  const attempts = ranked.slice(0, 5);
-  if (!attempts.length) throw Error('Нет ответа от серверов группы. Проверьте сеть и обновите подписку.');
-  let best;
-  for (let i = 0; i < attempts.length; i++) {
-    if (io.cancelled()) return;
-    const candidate = attempts[i];
-    io.progress('Проверка · ' + (i + 1) + ' из ' + attempts.length);
-    let ms;
-    try { ms = await io.probe(candidate); }
-    catch (e) {
-      if (/порт занят|порт от|порт должен/i.test(e.message)) throw e;
-      ms = -1;
-    }
-    if (io.cancelled()) return;
-    if (ms > 0) {
-      if (!best || ms < best.ms) best = { candidate, ms };
-      if (ms < 1200 || i >= 2) return best;
-    } else io.failed(candidate);
-    if (best && i >= 2) break;
+  ranked.push(...ready.flatMap((x) => x.peers.slice(1)), ...udp.slice(1));
+  const preferred = pool.find((p) => p.id === io.preferred);
+  if (preferred && ranked.includes(preferred)) {
+    ranked.splice(ranked.indexOf(preferred), 1);
+    ranked.unshift(preferred);
   }
-  if (best) return best;
-  throw Error('Не удалось проверить соединение через серверы группы. Попробуйте выбрать сервер вручную.');
+  const attempts = ranked.slice(0, 6);
+  if (!attempts.length)
+    throw Error('Нет ответа от серверов группы. Проверьте сеть и обновите подписку.');
+  return verifyCandidates(attempts, io);
+}
+async function verifyCandidates(attempts, io) {
+  const good = [];
+  let index = 0,
+    finished = 0,
+    active = true;
+  const started = Date.now();
+  let deadline = started + 14500;
+  const worker = async () => {
+    while (
+      active &&
+      !io.cancelled() &&
+      index < attempts.length &&
+      good.length < (io.reserve ? 2 : 1)
+    ) {
+      const candidate = attempts[index++];
+      io.progress('Проверка · ' + index + ' из ' + attempts.length);
+      let ms;
+      try {
+        ms = await io.probe(candidate);
+      } catch {
+        ms = -1;
+      }
+      if (!active || io.cancelled()) return;
+      finished++;
+      if (ms > 0) {
+        good.push({ candidate, ms });
+        deadline = Math.min(deadline, Date.now() + (io.reserve ? 1700 : 450));
+      } else io.failed(candidate);
+    }
+  };
+  // A slow result may arrive after the deadline. Workers check active before publishing it.
+  const workers = Promise.allSettled(Array.from({ length: Math.min(3, attempts.length) }, worker));
+  try {
+    while (!io.cancelled() && finished < attempts.length && Date.now() < deadline) {
+      if (good.length >= (io.reserve ? 2 : 1) && Date.now() - started >= 250) break;
+      await new Promise((r) => setTimeout(r, 60));
+    }
+  } finally {
+    active = false;
+    await io.cleanup();
+    if (finished === attempts.length) await workers;
+  }
+  if (io.cancelled()) return;
+  if (!good.length)
+    throw Error(
+      'Ни один из проверенных серверов не ответил через HTTPS. Проверьте сеть или выберите сервер вручную.',
+    );
+  good.sort((a, b) => a.ms - b.ms);
+  const primary = good[0];
+  const other = good.find((x) => x.candidate.host !== primary.candidate.host) || good[1];
+  return { ...primary, reserve: io.reserve ? other?.candidate : undefined };
 }
 if (typeof module !== 'undefined') module.exports = selectServer;

@@ -17,11 +17,31 @@ const samples = [
     '@example.com:443?security=reality&sni=example.com&pbk=' +
     Buffer.alloc(32, 5).toString('base64url') +
     '&flow=xtls-rprx-vision&sid=1234',
-  'vmess://' + b64(JSON.stringify({ add: 'example.org', id: uuid, port: '443', net: 'ws', tls: 'tls' })),
+  'vmess://' +
+    b64(JSON.stringify({ add: 'example.org', id: uuid, port: '443', net: 'ws', tls: 'tls' })),
   'hysteria2://secret@example.org:443',
   'vless://' + uuid + '@example.com:443?type=xhttp&security=tls',
   'vless://' + uuid + '@example.com:443?type=grpc&security=tls&serviceName=test',
 ];
+const extra = {
+  xmux: { maxConnections: 3, cMaxReuseTimes: '10-20', hKeepAlivePeriod: 15 },
+  scMaxBufferedPosts: 30,
+  scMinPostsIntervalMs: '30-40',
+  xPaddingBytes: '20-60',
+  scMaxEachPostBytes: 1000000,
+  uplinkHTTPMethod: 'POST',
+  uplinkDataPlacement: 'body',
+  uplinkChunkSize: '2048-4096',
+  uplinkDataKey: 'payload',
+};
+const xhttp =
+  'vless://' + uuid + '@example.com:443?type=xhttp&security=tls&mode=packet-up&path=%2Fx&extra=';
+samples.push(xhttp + encodeURIComponent(JSON.stringify(extra)));
+const xsettings = c.outbound(c.parse(samples.at(-1))).streamSettings.xhttpSettings;
+assert.deepEqual(xsettings, { path: '/x', host: '', mode: 'packet-up', ...extra });
+const roundTrip = c.list(JSON.stringify(c.config(c.parse(samples.at(-1))))).nodes[0];
+assert.deepEqual(c.outbound(roundTrip).streamSettings.xhttpSettings, xsettings);
+assert.throws(() => c.outbound(c.parse(xhttp + '%7B')), /XHTTP/);
 assert.equal(c.list(b64(samples.join('\n'))).nodes.length, samples.length);
 assert.equal(c.list(samples[5]).nodes[0].name, 'Тест');
 assert.throws(() => c.list('bad'));
@@ -42,6 +62,8 @@ for (let raw of samples) {
     { mode: 'proxy' },
     { mode: 'tun', lan: true, bypass: 'example.org' },
     { android: true },
+    { android: true, backupProfile: c.parse(samples[0]) },
+    { mode: 'tun', backupProfile: c.parse(samples[0]) },
   ]) {
     const j = c.config(p, opts);
     const r = cp.spawnSync(process.argv[2] || 'xray.exe', ['run', '-test', '-c', 'stdin:'], {
@@ -57,4 +79,3 @@ for (let raw of samples) {
   }
 }
 console.log(count, 'configurations accepted');
-

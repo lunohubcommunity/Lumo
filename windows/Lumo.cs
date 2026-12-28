@@ -32,6 +32,7 @@ class Lumo:Form {
  readonly WebView2 web=new WebView2();
  readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=24000000};
  Process proc;
+ readonly HashSet<Process> probes=new HashSet<Process>();
  long since;
  bool connecting,closing;
  [DllImport("wininet.dll",SetLastError=true)] static extern bool InternetSetOption(IntPtr h,int option,IntPtr buf,int size);
@@ -51,7 +52,7 @@ class Lumo:Form {
   }
  }
  Lumo(){
-  Text="Lumo 1.2";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="Lumo 1.3";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(20,22,27);
   StartPosition=FormStartPosition.CenterScreen;
   double ratio;
@@ -126,6 +127,7 @@ class Lumo:Form {
   File.Delete(Backup);
  }
  void Stop(){
+  CancelProbes();
   var p=proc;proc=null;since=0;connecting=false;
   try{Restore();}catch{if(!closing)MessageBox.Show("Проверьте системные настройки прокси Windows. Восстановление не удалось.","Lumo");}
   if(p!=null){
@@ -145,7 +147,7 @@ class Lumo:Form {
   var p=new Process{StartInfo=si,EnableRaisingEvents=true};
   p.Exited+=(s,e)=>{
    if(!closing&&IsHandleCreated)try{BeginInvoke((Action)delegate{
-    if(proc!=p||connecting||r.mode=="probe")return;
+    if(proc!=p||connecting)return;
     Stop();Send(new{state="off",error="Ядро Xray завершило работу"});
    });}catch{}
   };
@@ -160,22 +162,48 @@ class Lumo:Form {
     try{using(var t=new TcpClient()){await t.ConnectAsync(IPAddress.Loopback,r.port);ready=true;}break;}catch(SocketException){}
    }
    if(!ready||p!=proc||p.HasExited)throw new Exception("Xray не запустился. Проверьте ключ, порт и права для TUN.");
-   if(r.mode=="probe")return;
    if(r.mode=="proxy"&&r.system)Apply(r.port);
    since=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();connecting=false;Send(State());
   }catch{if(proc==p)Stop();throw;}
  }
- // A probe only binds the local proxy. It must never change the system proxy or TUN.
+ void EndProbe(Process p){
+  if(!probes.Remove(p))return;
+  try{p.StandardInput.Close();}catch{}
+  Task.Run(delegate{
+   try{if(!p.WaitForExit(5500))p.Kill();}catch{}finally{p.Dispose();}
+  });
+ }
+ void CancelProbes(){
+  foreach(var p in new List<Process>(probes))EndProbe(p);
+ }
+ // Independent temporary loopback ports keep the foreground connection and proxy settings untouched.
  async Task<int> Probe(Request r){
-  if(proc!=null)return -1;
-  r.mode="probe";r.system=false;
-  await Start(r);
-  var owner=proc;
+  if(proc!=null||closing||probes.Count>=3)return -1;
+  var listener=new TcpListener(IPAddress.Loopback,0);
+  try{listener.Start();r.port=((IPEndPoint)listener.LocalEndpoint).Port;}
+  finally{listener.Stop();}
+  var config=json.Deserialize<Dictionary<string,object>>(r.value);
+  config["inbounds"]=new[]{new{tag="local",listen="127.0.0.1",port=r.port,protocol="mixed",settings=new{udp=false}}};
+  var bytes=Encoding.UTF8.GetBytes(json.Serialize(config)+"\n");
+  r.mode="probe";r.system=false;r.value=null;
+  var si=new ProcessStartInfo(Path.Combine(Root,"LumoHost.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,WorkingDirectory=Root};
+  var p=new Process{StartInfo=si};
+  probes.Add(p);
   try{
-   var result=await Task.Run(()=>(int)Fetch(r,true));
-   return owner==proc&&!owner.HasExited?result:-1;
+   p.Start();
+   p.StandardInput.BaseStream.Write(bytes,0,bytes.Length);p.StandardInput.BaseStream.Flush();
+   for(int i=0;i<45;i++){
+    await Task.Delay(65);
+    if(!probes.Contains(p)||p.HasExited)return -1;
+    try{using(var t=new TcpClient()){await t.ConnectAsync(IPAddress.Loopback,r.port);}}
+    catch(SocketException){continue;}
+    if(!probes.Contains(p)||p.HasExited)return -1;
+    var result=await Task.Run(()=>(int)Fetch(r,true));
+    return probes.Contains(p)&&!p.HasExited?result:-1;
+   }
+   return -1;
   }catch{return -1;}
-  finally{if(proc==owner)Stop();}
+  finally{EndProbe(p);}
  }
  static int Ping(string host,int port){
   using(var c=new TcpClient()){
@@ -216,7 +244,7 @@ class Lumo:Form {
    for(int i=0;i<5;i++){
     var req=(HttpWebRequest)WebRequest.Create(u);
     req.AllowAutoRedirect=false;req.Timeout=check?7000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
-    req.UserAgent="Lumo/1.2 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    req.UserAgent="Lumo/1.3 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
     if(r.mode=="probe")req.Timeout=req.ReadWriteTimeout=5500;
     if(!check&&u.GetLeftPart(UriPartial.Authority)==origin)SubscriptionHeaders(req);
     req.Proxy=check?new WebProxy("http://127.0.0.1:"+r.port,false):null;
@@ -265,6 +293,7 @@ class Lumo:Form {
      break;
     case "ping":result=await Task.Run(()=>Ping(r.host,r.port));break;
     case "probe":result=await Probe(r);break;
+    case "cancelProbes":CancelProbes();break;
     case "start":await Start(r);break;
     case "stop":Stop();Send(State());break;
     case "status":result=State();break;

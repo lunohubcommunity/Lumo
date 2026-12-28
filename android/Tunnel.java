@@ -11,13 +11,14 @@ public final class Tunnel extends VpnService {
  static volatile String state="off";
  static volatile long since=0;
  static volatile String errorMessage;
+ static volatile String reserveId="";
  static final String CHANNEL="lumo_vpn";
  static final ExecutorService queue=Executors.newSingleThreadExecutor();
  ParcelFileDescriptor device;
  CoreController core;
  volatile boolean ending=false;
  static JSONObject status(String err){
-  try{return new JSONObject().put("state",state).put("since",since).put("error",err==null?errorMessage:err);}
+  try{return new JSONObject().put("state",state).put("since",since).put("reserveId",reserveId).put("error",err==null?errorMessage:err);}
   catch(Exception e){return new JSONObject();}
  }
  static void signal(String s,String problem){
@@ -62,7 +63,7 @@ public final class Tunnel extends VpnService {
     if(!core.getIsRunning())throw new IllegalStateException();
     if(!ending){
      since=System.currentTimeMillis();signal("on",null);
-     getSystemService(NotificationManager.class).notify(9,notice("VPN запущен"));
+     getSystemService(NotificationManager.class).notify(9,notice(reserveId.isEmpty()?"VPN запущен":"VPN запущен · настроен резерв"));
     }
    }catch(Throwable e){
     errorMessage=e instanceof android.content.pm.PackageManager.NameNotFoundException?"Исключённое приложение не найдено. Проверьте имена пакетов.":"Не удалось запустить VPN. Проверьте конфигурацию, порт и разрешение Android.";
@@ -78,7 +79,7 @@ public final class Tunnel extends VpnService {
    try{if(core!=null)core.stopLoop();}catch(Throwable ignored){}
    core=null;
    try{if(device!=null)device.close();}catch(Exception ignored){}
-   device=null;since=0;signal("off",errorMessage);
+   device=null;since=0;reserveId="";signal("off",errorMessage);
   });
   super.onDestroy();
  }
