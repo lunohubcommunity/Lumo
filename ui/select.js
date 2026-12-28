@@ -29,7 +29,6 @@ async function selectServer(pool, io) {
         delay = -1;
       }
       if (stopped()) return;
-      for (const p of peers) io.result(p, delay);
       if (delay > 0) ready.push({ peers, delay });
       io.progress('Пинг · ' + ++done + ' из ' + endpoints.length);
     }
@@ -56,7 +55,8 @@ async function selectServer(pool, io) {
   const ranked = ready.map((x) => x.peers[0]);
   // UDP profiles cannot be ranked via TCP. Reserve a place for a real connection test.
   ranked.splice(2, 0, ...udp.slice(0, 1));
-  ranked.push(...ready.flatMap((x) => x.peers.slice(1)), ...udp.slice(1));
+  ranked.splice(4, 0, ...udp.slice(1, 2));
+  ranked.push(...ready.flatMap((x) => x.peers.slice(1)), ...udp.slice(2));
   const preferred = pool.find((p) => p.id === io.preferred);
   if (preferred && ranked.includes(preferred)) {
     ranked.splice(ranked.indexOf(preferred), 1);
@@ -92,6 +92,7 @@ async function verifyCandidates(attempts, io) {
       if (!active || io.cancelled()) return;
       finished++;
       if (ms > 0) {
+        io.result(candidate, ms);
         good.push({ candidate, ms });
         deadline = Math.min(deadline, Date.now() + (io.reserve ? 1700 : 450));
       } else io.failed(candidate);

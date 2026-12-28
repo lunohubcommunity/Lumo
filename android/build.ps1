@@ -17,7 +17,7 @@ if(Test-Path "$gen\extra\lib\jni"){throw 'Use a fresh android-build directory fo
 Test-ToolResult
 & "$sdk\aapt2.exe" link -I $platform --manifest "$PSScriptRoot\AndroidManifest.xml" -o "$gen\base.apk" "$gen\res.zip"
 Test-ToolResult
-& "$jdk\javac.exe" -encoding UTF-8 -source 8 -target 8 -bootclasspath $platform -cp "$deps\lib\classes.jar;$deps\zxing.jar;$sdk\core-lambda-stubs.jar" -d "$gen\classes" "$PSScriptRoot\MainActivity.java" "$PSScriptRoot\Tunnel.java" "$PSScriptRoot\Scanner.java"
+& "$jdk\javac.exe" -encoding UTF-8 -source 8 -target 8 -bootclasspath $platform -cp "$deps\lib\classes.jar;$deps\zxing.jar;$sdk\core-lambda-stubs.jar" -d "$gen\classes" "$PSScriptRoot\MainActivity.java" "$PSScriptRoot\Tunnel.java" "$PSScriptRoot\Scanner.java" "$PSScriptRoot\Release.java" "$PSScriptRoot\UpdateProvider.java"
 Test-ToolResult
 & "$jdk\jar.exe" cf "$gen\app.jar" -C "$gen\classes" .
 Test-ToolResult

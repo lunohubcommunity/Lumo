@@ -9,6 +9,7 @@ let seq = 0,
   noticeTimer,
   filterStar = false,
   checking = false,
+  pingJob = null,
   selecting = null,
   switching = false,
   reserveNode = null,
@@ -82,6 +83,10 @@ function fail(e) {
   notify(t);
 }
 function receive(m) {
+  if (typeof m.updateProgress === 'number') {
+    window.updateProgress?.(m.updateProgress);
+    return;
+  }
   if (m.state) {
     const before = st;
     st = m.state;
@@ -166,7 +171,8 @@ function proto(p) {
 }
 function sub(p) {
   return esc(
-    [proto(p), p.net === 'hysteria' ? '' : p.net, p.security === 'none' ? '' : p.security.toUpperCase()]
+    [proto(p), p.net === 'hysteria' ? '' : p.net, p.security === 'none' ? '' : p.security.toUpperCase(),
+      p.raw?.startsWith('{') ? 'JSON' : '']
       .filter(Boolean)
       .join(' / ')
       .toUpperCase(),
@@ -177,7 +183,7 @@ function drawControl() {
     busy = st === 'busy',
     on = st === 'on';
   $('dial').className = selecting ? 'busy' : st;
-  $('power').disabled = switching || (selecting ? selecting.cancel : busy || (!on && (pending || checking)));
+  $('power').disabled = !!window.installing || switching || (selecting ? selecting.cancel : busy || (!on && (pending || checking)));
   $('power').setAttribute('aria-label', selecting ? 'Отменить автоподбор' : on ? 'Отключить' : 'Подключить');
   $('status').textContent = switching ? 'Смена сервера…' : selecting ? selecting.text : busy
     ? 'Подключение'
@@ -202,8 +208,8 @@ function drawControl() {
     (p ? on && reserveNode ? 'Авто · резерв — ' + esc(reserveNode.name) : sub(p) : 'Добавьте подписку или ключ') +
     '</small></span>' +
     ico('chevron-right');
-  $('pingLabel').textContent = checking ? 'Проверка' : on ? 'Связь' : 'Пинг';
-  $('ping').disabled = !p || busy || checking || pending || !!selecting;
+  $('pingLabel').textContent = pingJob ? 'Стоп' : checking ? 'Проверка' : on ? 'Связь' : 'Пинг';
+  $('ping').disabled = !p || busy || (checking && !pingJob) || pending || !!selecting || !!window.installing;
   const canSwitch = on && db.groups.some(g => g.nodes.includes(p) && g.nodes.length > 1);
   $('smart').lastElementChild.textContent = canSwitch ? 'Сменить' : 'Авто';
   $('smart').title = canSwitch ? 'Подобрать другой сервер' : 'Автоподбор в текущей группе';
@@ -561,7 +567,10 @@ async function refresh(groups) {
         const res = await call('fetch', { url: g.url });
         const { nodes: ps, skipped } = Core.subscription(res);
         const old = new Map(g.nodes.map((p) => [p.raw, p]));
-        const fresh = ps.map((p) => old.get(p.raw) || { ...p, id: id() });
+        const fresh = ps.map((p) => {
+          const prev = old.get(p.raw);
+          return prev ? { ...p, id:prev.id, star:prev.star, name:prev.name } : { ...p, id:id() };
+        });
         if (!db.groups.includes(g)) {
           if (res.title && g.name === new URL(g.url).hostname)
             try {
@@ -856,27 +865,27 @@ function settings() {
     ['info', 'О приложении', () => aboutDialog()],
   ]);
 }
+function probeServer(node) {
+  return call('probe', {value:JSON.stringify(Core.config(node,{port:db.opts.port})),port:db.opts.port});
+}
 async function ping(ps) {
-  if (selecting || st !== 'off') return;
-  ps = ps.filter((p) => p.type !== 'hysteria' && p.net !== 'kcp');
-  if (!ps.length) {
-    notify('Для этих серверов тест TCP недоступен. Используйте «Авто».');
-    return;
-  }
-  if (checking || pending || !ps.length) return;
+  if (selecting || st !== 'off' || checking || pending || !ps.length || window.installing) return false;
+  const job = pingJob = {cancel:false};
   checking = true;
   drawControl();
   let index = 0,
     ok = 0,
     best = Infinity;
   const worker = async () => {
-    while (index < ps.length) {
+    while (!job.cancel && index < ps.length) {
       const p = ps[index++];
       failedTests.delete(p.id);
       pings[p.id] = 0;
       try {
-        const t = await call('ping', { host: p.host, port: p.port });
+        const t = await probeServer(p);
+        if (job.cancel) { delete pings[p.id]; return; }
         pings[p.id] = t;
+        if (t <= 0) failedTests.add(p.id);
         if (t > 0) {
           ok++;
           best = Math.min(t, best);
@@ -888,14 +897,17 @@ async function ping(ps) {
   };
   let timer = setInterval(drawList, 400);
   try {
-    await Promise.all(Array.from({ length: Math.min(ps.length, 6) }, worker));
+    await Promise.all(Array.from({ length: Math.min(ps.length, 3) }, worker));
+    if (job.cancel) { notify('Проверка остановлена'); return false; }
     const msg = ok
       ? 'Ответили ' + ok + ' из ' + ps.length + ' · минимум ' + best + ' мс'
-      : 'Нет ответа по TCP';
+      : 'Нет ответа через HTTPS. Проверьте сеть и подписку.';
     log(msg);
     notify(msg);
+    return true;
   } finally {
     clearInterval(timer);
+    pingJob = null;
     checking = false;
     drawList();
     drawControl();
@@ -953,15 +965,12 @@ async function chooseBest(p, skipId) {
       cleanup: () => android ? Promise.resolve() : call('cancelProbes'),
       cancelled: () => job.cancel || st !== 'off',
       ping: node => call('ping', { host: node.host, port: node.port }),
-      result: (node, t) => { pings[node.id] = t; },
+      result: (node, t) => { pings[node.id] = t; failedTests.delete(node.id); },
       failed: node => failedTests.add(node.id),
       progress: text => { job.text = text; drawControl(); },
       probe: node => {
         drawList();
-        return call('probe', {
-          value: JSON.stringify(Core.config(node, {port: db.opts.port})),
-          port: db.opts.port,
-        });
+        return probeServer(node);
       },
     });
     if (job.cancel || !found || st !== 'off') return;
@@ -980,6 +989,7 @@ async function chooseBest(p, skipId) {
   }
 }
 async function toggle(skipId) {
+  if (window.installing) return;
   if (switching) return;
   if (selecting) {
     selecting.cancel = true;
@@ -1049,9 +1059,20 @@ $('items').onclick = (e) => {
         notify('Отключитесь для смены сервера');
         return;
       }
-      db.chosen = p.id;
-      db.opts.smart = false;
-      change();
+      const choose = (smart) => {
+        hide();
+        if (st !== 'off' || selecting || switching || !nodes().includes(p)) return;
+        db.chosen = p.id;
+        db.opts.smart = smart;
+        change();
+        if(smart) notify('Нажмите кнопку подключения для проверки серверов группы');
+      };
+      if (g.nodes.length > 1 && /авто[\s-]*выбор|auto[\s-]*(select|choice)/i.test(p.name)) {
+        menu('Автовыбор', [
+          ['zap','Подобрать рабочий сервер группы',()=>choose(true)],
+          ['server','Только этот профиль · '+proto(p),()=>choose(false)]
+        ],'Провайдер прислал профиль '+proto(p)+'. В режиме «Авто» Lumo проверит доступ через серверы этой группы и может выбрать другой протокол.');
+      } else choose(false);
       break;
     case 'node':
       nodeMenu(g, p);
@@ -1100,7 +1121,14 @@ $('smart').onclick = () => {
 $('query').oninput = drawList;
 $('add').onclick = addMenu;
 $('prefs').onclick = settings;
-$('ping').onclick = () => (st === 'on' ? runCheck(false) : ping(nodes()));
+$('ping').onclick = () => {
+  if(pingJob){
+    pingJob.cancel=true;
+    if(!android)call('cancelProbes').catch(()=>{});
+    return;
+  }
+  return st === 'on' ? runCheck(false) : ping(nodes());
+};
 $('close').onclick = hide;
 $('veil').onclick = (e) => {
   if (e.target === $('veil')) hide();
@@ -1155,6 +1183,13 @@ async function init() {
       db = JSON.parse(data);
       db.opts = { ...defaultOpts, ...db.opts };
       for (const g of db.groups) {
+        for (const p of g.nodes) {
+          if (!['ss','hysteria'].includes(p.type) || !p.raw) continue;
+          try {
+            const parsed=Core.parse(p.raw.startsWith('{') ? JSON.parse(p.raw) : p.raw);
+            Object.assign(p,parsed,{name:p.name});
+          } catch { /* Keep older saved entries accessible for manual correction. */ }
+        }
         if (!g.url) continue;
         const valid = g.nodes.filter((p) => !Core.deviceNotice(p.name));
         if (!valid.length && g.nodes.length)
@@ -1265,11 +1300,11 @@ function eventsDialog() {
 }
 function aboutDialog() {
   dialog(
-    'Lumo 1.3',
+    'Lumo 1.4',
     '<p>Клиент Xray 26.12.22 для ' +
       (android ? 'Android' : 'Windows x64') +
       '. Для подписок Lumo передаёт провайдеру модель, ОС и отдельный HWID для его домена. Исходный системный идентификатор остаётся на устройстве' +
-      '. Серверы и подписки добавляет пользователь.</p><p>Тест пинга измеряет время TCP-соединения с портом сервера. При подключении Lumo проверяет HTTPS через прокси на www.gstatic.com и cp.cloudflare.com. Проверка повторяется каждые 45 секунд, пока окно открыто. Её можно отключить в параметрах подключения. Тест не проверяет трафик других приложений.</p><p>Профили хранятся на устройстве. Не передавайте ключи или QR-коды посторонним.</p><p>Компоненты Xray-core, AndroidLibXrayLite, WebView2, Lucide, flag-icons, ZXing, jsQR, QR Code Generator. Тексты лицензий входят в комплект.</p>',
+      '. Серверы и подписки добавляет пользователь.</p><p>Пинг проверяет HTTPS через каждый профиль, включая Hysteria 2. Для проверки обновлений Lumo обращается к GitHub. При подключении Lumo проверяет HTTPS через прокси на www.gstatic.com и cp.cloudflare.com. Проверка повторяется каждые 45 секунд, пока окно открыто. Её можно отключить в параметрах подключения. Тест не проверяет трафик других приложений.</p><p>Профили хранятся на устройстве. Не передавайте ключи или QR-коды посторонним.</p><p>Компоненты Xray-core, AndroidLibXrayLite, WebView2, Lucide, flag-icons, ZXing, jsQR, QR Code Generator. Тексты лицензий входят в комплект.</p>',
   );
 }
 
@@ -1319,9 +1354,9 @@ $('sort').onclick = () =>
         try {
           ensureIdle();
           if (checking || pending) return;
-          const ps = nodes().filter((p) => p.type !== 'hysteria' && p.net !== 'kcp');
-          if (!ps.length) throw Error('Нет серверов для теста TCP');
-          await ping(ps);
+          const ps = nodes();
+          if (!ps.length) throw Error('Нет серверов для проверки');
+          if (!await ping(ps)) return;
           const best = ps
             .filter((p) => pings[p.id] > 0 && nodes().includes(p))
             .sort((x, y) => pings[x.id] - pings[y.id])[0];

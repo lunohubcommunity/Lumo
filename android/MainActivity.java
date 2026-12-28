@@ -22,6 +22,9 @@ public final class MainActivity extends Activity {
  WebView web;
  ValueCallback<Uri[]> chooser;
  JSONObject consent,scan;
+ volatile Release update;
+ JSONObject waitingUpdate;
+ final java.util.concurrent.atomic.AtomicBoolean updating=new java.util.concurrent.atomic.AtomicBoolean();
  final ExecutorService pool=Executors.newFixedThreadPool(7);
  final ExecutorService storage=Executors.newSingleThreadExecutor();
  static final String HOME="https://lumo.invalid/";
@@ -99,6 +102,7 @@ public final class MainActivity extends Activity {
    try{
     JSONObject r=new JSONObject(raw);String op=r.getString("op");
     switch(op){
+     case "checkUpdate":case "updateApp":updateRequest(r,op.equals("checkUpdate"));break;
      case "load":case "save":
       storage.execute(()->{
        try{
@@ -132,6 +136,44 @@ public final class MainActivity extends Activity {
     }
    }catch(Exception ignored){}
   }
+ }
+ void updateRequest(JSONObject r,boolean check){
+  if(!updating.compareAndSet(false,true)){reply(r,null,"Проверка уже запущена");return;}
+  pool.execute(()->{
+   try{
+    if(check){
+     Release found=Release.check();
+     update=found.newer()?found:null;
+     reply(r,new JSONObject().put("version",found.version).put("size",found.size).put("newer",found.newer()),null);
+     return;
+    }
+    Release target=update;
+    if(target==null||!target.version.equals(r.optString("value"))||!"off".equals(Tunnel.state))throw new IOException();
+    File apk=UpdateProvider.apk(this);
+    target.download(apk,n->{try{send(new JSONObject().put("updateProgress",n));}catch(Exception ignored){}});
+    android.content.pm.PackageManager pm=getPackageManager();
+    android.content.pm.PackageInfo next=pm.getPackageArchiveInfo(apk.getAbsolutePath(),android.content.pm.PackageManager.GET_SIGNATURES);
+    android.content.pm.PackageInfo current=pm.getPackageInfo(getPackageName(),android.content.pm.PackageManager.GET_SIGNATURES);
+    if(next==null||!getPackageName().equals(next.packageName)||next.versionCode<=current.versionCode||
+       next.signatures==null||next.signatures.length!=1||!java.util.Arrays.equals(current.signatures,next.signatures))
+      throw new java.security.SignatureException();
+    runOnUiThread(()->{
+     try{
+      if(foreground!=this||!"off".equals(Tunnel.state)){reply(r,null,"Вернитесь в Lumo и нажмите «Обновить»");return;}
+      if(!pm.canRequestPackageInstalls()){
+       waitingUpdate=r;
+       startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())),26);
+       return;
+      }
+      Intent install=new Intent(Intent.ACTION_VIEW).setDataAndType(UpdateProvider.URI,UpdateProvider.MIME);
+      install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      startActivity(install);reply(r,true,null);
+     }catch(Exception ex){waitingUpdate=null;reply(r,null,"Не удалось открыть установщик Android");}
+    });
+   }catch(java.security.SignatureException ex){reply(r,null,"Проверка подписи не пройдена. Установка отменена.");}
+   catch(Exception ex){reply(r,null,check?"Не удалось проверить обновления. Повторите позже.":"Не удалось загрузить обновление. Проверьте сеть и повторите.");}
+   finally{updating.set(false);}
+  });
  }
  void ui(JSONObject r,String op){
   try{
@@ -180,6 +222,12 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
+  if(request==26&&waitingUpdate!=null){
+   JSONObject ticket=waitingUpdate;waitingUpdate=null;
+   if(getPackageManager().canRequestPackageInstalls())getWindow().getDecorView().post(()->updateRequest(ticket,false));
+   else reply(ticket,null,"Установка из Lumo не разрешена. Обновление отменено.");
+   return;
+  }
   if(request==24&&scan!=null){
    reply(scan,result==RESULT_OK&&data!=null?data.getStringExtra("value"):"",null);scan=null;
   }else if(request==REQUEST_VPN&&consent!=null){
@@ -220,7 +268,7 @@ public final class MainActivity extends Activity {
    HttpURLConnection c=(HttpURLConnection)url.openConnection(proxy);
    try{
     c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-    c.setRequestProperty("User-Agent","Lumo/1.3 (Android; Xray)");
+    c.setRequestProperty("User-Agent","Lumo/1.4 (Android; Xray)");
     if(!check&&origin.equalsIgnoreCase(url.getAuthority()))subscriptionHeaders(c);
     c.setConnectTimeout(check?6000:15000);c.setReadTimeout(check?6000:15000);
     int status=c.getResponseCode();

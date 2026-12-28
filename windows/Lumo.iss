@@ -1,10 +1,10 @@
 ﻿[Setup]
 AppId=LumoClient.Windows.x64
 AppName=Lumo
-AppVersion=1.3
-AppVerName=Lumo 1.3
+AppVersion=1.4
+AppVerName=Lumo 1.4
 AppPublisher=Lumo
-VersionInfoVersion=1.3.0.0
+VersionInfoVersion=1.4.0.0
 VersionInfoDescription=Установка Lumo
 VersionInfoCompany=Lumo
 DefaultDirName={localappdata}\Programs\Lumo
@@ -38,7 +38,7 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Messages]
 WelcomeLabel1=Установка Lumo
-WelcomeLabel2=Мастер установит Lumo 1.3 для вашей учётной записи Windows.%n%nДля работы приложения нужны .NET Framework 4.8 и Microsoft Edge WebView2. Для подключения понадобится ключ сервера или ссылка на подписку.%n%nНажмите «Далее», чтобы выбрать папку установки.
+WelcomeLabel2=Мастер установит Lumo 1.4 для вашей учётной записи Windows.%n%nДля работы приложения нужны .NET Framework 4.8 и Microsoft Edge WebView2. Для подключения понадобится ключ сервера или ссылка на подписку.%n%nНажмите «Далее», чтобы выбрать папку установки.
 FinishedHeadingLabel=Lumo установлен
 FinishedLabel=Откройте Lumo и добавьте ключ сервера или ссылку на подписку. Если у вас уже есть сохранённые профили, они останутся в приложении.
 
@@ -57,9 +57,15 @@ Name: "{userprograms}\Lumo"; Filename: "{app}\Lumo.exe"; WorkingDir: "{app}"; Ch
 Name: "{userdesktop}\Lumo"; Filename: "{app}\Lumo.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: not PortableMode
 
 [Run]
+Filename: "{app}\Lumo.exe"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: AppUpdate
 Filename: "{app}\Lumo.exe"; WorkingDir: "{app}"; Description: "Запустить Lumo"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function AppUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:LUMOUPDATE|0}') = '1');
+end;
+
 function PortableMode: Boolean;
 begin
   Result := ExpandConstant('{param:PORTABLE|0}') = '1';

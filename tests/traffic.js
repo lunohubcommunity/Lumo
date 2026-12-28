@@ -20,7 +20,9 @@ async function run() {
   });
   await new Promise((r) => endpoint.listen(0, '127.0.0.1', r));
   try {
-    for (const protocol of ['socks', 'vless', 'vmess', 'shadowsocks', 'trojan']) {
+    const certDir = process.env.LUMO_TEST_CERT_DIR;
+    for (const protocol of ['socks', 'vless', 'vmess', 'shadowsocks', 'trojan', 'ss-chacha', 'ss2022',
+      ...(certDir ? ['hysteria'] : [])]) {
       const a = await port(),
         b = await port(),
         uuid = '2997f7cf-93e6-40cf-8995-8e93cc776345';
@@ -57,6 +59,26 @@ async function run() {
           },
         ],
       };
+      if (protocol.startsWith('ss')) {
+        const method = protocol === 'ss2022' ? '2022-blake3-aes-128-gcm' : 'chacha20-ietf-poly1305';
+        const password = protocol === 'ss2022' ? Buffer.alloc(16, 7).toString('base64') : 'test:@+%23';
+        cfg.inbounds[0].protocol = 'shadowsocks';
+        cfg.inbounds[0].settings = { method, password, network: 'tcp' };
+        const user = protocol === 'ss2022' ? method + ':' + encodeURIComponent(password)
+          : Buffer.from(method + ':' + password).toString('base64url');
+        link = 'ss://' + user + '@127.0.0.1:' + a;
+      }
+      const certificateFile = certDir && path.join(certDir, 'cert.pem');
+      if (protocol === 'hysteria') {
+        cfg.inbounds[0].settings = {version:2, users:[{auth:uuid}]};
+        cfg.inbounds[0].streamSettings = {network:'hysteria',security:'tls',hysteriaSettings:{version:2},
+          tlsSettings:{alpn:['h3'], certificates:[{certificateFile,keyFile:path.join(certDir,'key.pem')}]}};
+        link = 'hy2://' + uuid + '@127.0.0.1:' + a + '?sni=localhost&congestion=bbr';
+      }
+      const client = Core.config(Core.parse(link), { port: b });
+      if (protocol === 'hysteria') {
+        client.outbounds[0].streamSettings.tlsSettings.certificates = [{usage:'verify',certificateFile}];
+      }
       const server = cp.spawn(path.join(bin, 'xray.exe'), ['run', '-c', 'stdin:'], {
         windowsHide: true,
       });
@@ -65,7 +87,7 @@ async function run() {
       });
       server.stdin.end(JSON.stringify(cfg));
       const host = cp.spawn(path.join(bin, 'LumoHost.exe'), [], { windowsHide: true });
-      host.stdin.write(JSON.stringify(Core.config(Core.parse(link), { port: b })) + '\n');
+      host.stdin.write(JSON.stringify(client) + '\n');
       try {
         await sleep(900);
         const msg = await new Promise((resolve, reject) => {

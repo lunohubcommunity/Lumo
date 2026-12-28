@@ -32,6 +32,9 @@ class Lumo:Form {
  readonly WebView2 web=new WebView2();
  readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=24000000};
  Process proc;
+ readonly string updateDir=Path.Combine(Data,"Updates");
+ Updates available;
+ bool updateBusy;
  readonly HashSet<Process> probes=new HashSet<Process>();
  long since;
  bool connecting,closing;
@@ -52,7 +55,7 @@ class Lumo:Form {
   }
  }
  Lumo(){
-  Text="Lumo 1.3";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="Lumo 1.4";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(20,22,27);
   StartPosition=FormStartPosition.CenterScreen;
   double ratio;
@@ -63,6 +66,7 @@ class Lumo:Form {
   web.Dock=DockStyle.Fill;web.DefaultBackgroundColor=BackColor;Controls.Add(web);
   tray.Icon=Icon;tray.Text="Lumo";
   tray.DoubleClick+=(s,e)=>ShowWindow();
+  tray.BalloonTipClicked+=(s,e)=>ShowWindow();
   var menu=new ContextMenuStrip();
   menu.Items.Add("Открыть Lumo",null,(s,e)=>ShowWindow());
   menu.Items.Add("Отключить",null,(s,e)=>{if(proc!=null){Stop();Send(State());}});
@@ -244,7 +248,7 @@ class Lumo:Form {
    for(int i=0;i<5;i++){
     var req=(HttpWebRequest)WebRequest.Create(u);
     req.AllowAutoRedirect=false;req.Timeout=check?7000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
-    req.UserAgent="Lumo/1.3 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    req.UserAgent="Lumo/1.4 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
     if(r.mode=="probe")req.Timeout=req.ReadWriteTimeout=5500;
     if(!check&&u.GetLeftPart(UriPartial.Authority)==origin)SubscriptionHeaders(req);
     req.Proxy=check?new WebProxy("http://127.0.0.1:"+r.port,false):null;
@@ -279,6 +283,34 @@ class Lumo:Form {
    r=json.Deserialize<Request>(e.TryGetWebMessageAsString());
    object result=null;
    switch(r.op){
+    case "checkUpdate":
+     if(updateBusy)throw new Exception("Уже идёт обновление");
+     updateBusy=true;
+     try{
+      var release=await Task.Run(()=>Updates.Check());
+      if(closing)return;
+      if(release.Newer&&tray.Visible&&(available==null||available.VersionName!=release.VersionName))
+       tray.ShowBalloonTip(6000,"Доступна Lumo "+release.VersionName,"Откройте Lumo и нажмите «Обновить».",ToolTipIcon.Info);
+      available=release.Newer?release:null;
+      result=new{version=release.VersionName,size=release.Size,newer=release.Newer};
+     }catch{throw new Exception("Не удалось проверить обновления. Повторите позже.");}
+     finally{updateBusy=false;}
+     break;
+    case "updateApp":
+     if(available==null||r.value!=available.VersionName||updateBusy)throw new Exception("Сначала проверьте версию");
+     if(proc!=null||probes.Count>0)throw new Exception("Сначала отключитесь от сервера");
+     updateBusy=true;
+     try{
+      var install=available;
+      var progress=new Progress<int>(n=>Send(new{updateProgress=n}));
+      await Task.Run(()=>install.Download(updateDir,((IProgress<int>)progress).Report));
+      if(closing)return;
+      if(proc!=null||probes.Count>0)throw new InvalidOperationException();
+      install.Install(updateDir);
+      Close();return;
+     }catch(InvalidDataException){throw new Exception("Проверка файла не пройдена. Установка отменена.");}
+     catch{throw new Exception("Не удалось обновить Lumo. Проверьте сеть и повторите.");}
+     finally{updateBusy=false;}
     case "load":result=LoadProfiles();break;
     case "save":Save(r.value);break;
     case "paste":result=Clipboard.GetText();break;

@@ -86,6 +86,12 @@
                 <span data-i="gauge"></span><span id="pingLabel">Тест пинга</span>
               </button>
             </div>
+            <div class="release" id="release">
+              <span id="releaseGlyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/></svg></span>
+              <span class="flex" aria-live="polite"><b id="releaseTitle">Lumo 1.4</b><small id="releaseHint">Обновления приложения</small></span>
+              <button id="releaseButton" type="button">Проверить</button>
+              <div id="releaseBar" hidden><i></i></div>
+            </div>
           </div>
         </div>
       </section>
@@ -108,5 +114,6 @@
     <script src="select.js"></script>
     <script src="motion.js"></script>
     <script src="app.js"></script>
+    <script src="updates.js"></script>
   </body>
 </html>

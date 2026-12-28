@@ -20,6 +20,10 @@ const samples = [
   'vmess://' +
     b64(JSON.stringify({ add: 'example.org', id: uuid, port: '443', net: 'ws', tls: 'tls' })),
   'hysteria2://secret@example.org:443',
+  'hy2://pass%3Aword@example.org?congestion=bbr',
+  'hy2://secret@example.org:443,500-550?obfs=salamander&obfs-password=pass',
+  'ss://' + b64('chacha20-ietf-poly1305:test%20@127.0.0.1:4141'),
+  'ss://2022-blake3-aes-128-gcm:' + encodeURIComponent(Buffer.alloc(16, 7).toString('base64')) + '@example.org:443',
   'vless://' + uuid + '@example.com:443?type=xhttp&security=tls',
   'vless://' + uuid + '@example.com:443?type=grpc&security=tls&serviceName=test',
 ];
@@ -47,6 +51,10 @@ assert.equal(c.list(samples[5]).nodes[0].name, 'Тест');
 assert.throws(() => c.list('bad'));
 assert.throws(() => c.list('socks://localhost:65536'));
 assert.equal(c.list('socks://a:111\nsocks://a:111\nbad').skipped, 1);
+assert.equal(c.parse(samples[9]).port,443);
+assert.equal(c.parse(samples[9]).key,'pass:word');
+assert.equal(c.parse(samples[11]).key,'test%20');
+assert.throws(()=>c.outbound(c.parse('hy2://secret@example.org:800-400')));
 let count = 0;
 for (let raw of samples) {
   const p = c.parse(raw);

@@ -18,7 +18,7 @@ const Core = (() => {
   function fromJson(raw) {
     const o = raw.outbounds
       ? raw.outbounds.find((x) =>
-          ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks', 'hysteria'].includes(x.protocol),
+          ['vless', 'vmess', 'trojan', 'shadowsocks', 'ss', 'socks', 'hysteria','hysteria2','hy2'].includes(x.protocol),
         )
       : raw;
     if (!o) throw Error('Нет поддерживаемого выхода');
@@ -31,13 +31,13 @@ const Core = (() => {
       net = t.network || 'tcp',
       v = t[net + 'Settings'] || (net === 'splithttp' && t.xhttpSettings) || {};
     return {
-      type: o.protocol === 'shadowsocks' ? 'ss' : o.protocol,
+      type: o.protocol === 'shadowsocks' ? 'ss' : ['hysteria2','hy2'].includes(o.protocol) ? 'hysteria' : o.protocol,
       host: a.address,
       port: a.port,
       name: raw.remarks || o.tag || a.address,
-      key: u.id || a.password || u.user || v.auth || '',
+      key: u.id || a.password || u.user || v.auth || a.auth || '',
       pass: u.pass || '',
-      method: a.method || u.security,
+      method: a.method || a.cipher || u.security,
       flow: u.flow,
       encryption: u.encryption,
       q: {
@@ -54,6 +54,7 @@ const Core = (() => {
         serviceName: v.serviceName,
         authority: v.authority,
         mode: v.mode,
+        fm: t.finalmask ? JSON.stringify(t.finalmask) : undefined,
         extra: ['xhttp','splithttp'].includes(net) ? JSON.stringify(v.extra || v) : undefined,
       },
     };
@@ -65,6 +66,7 @@ const Core = (() => {
       let [type, body] = cut(raw.trim(), '://');
       type = type.toLowerCase();
       if (type === 'socks5') type = 'socks';
+      if (type === 'shadowsocks') type = 'ss';
       if (['hy2', 'hysteria2'].includes(type)) type = 'hysteria';
       let [main, remark] = cut(body, '#'),
         [addr, params] = cut(main, '?');
@@ -93,20 +95,26 @@ const Core = (() => {
           },
         };
       } else {
-        if (type === 'ss' && !addr.includes('@')) addr = un64(addr);
+        const legacySS = type === 'ss' && !addr.includes('@');
+        if (legacySS) addr = un64(decode(addr).replace(/\/$/, ''));
         if (type === 'socks' && !addr.includes(':')) addr = un64(addr);
         const at = addr.lastIndexOf('@');
         let auth = at < 0 ? '' : addr.slice(0, at),
           loc = addr.slice(at + 1).replace(/\/$/, '');
+        if (type === 'hysteria') {
+          if (/^(\[[^\]]+\]|[^:/\s]+)$/.test(loc)) loc += ':443';
+          const multi=loc.match(/^(.+):(\d+(?:[,-]\d+)+)$/);
+          if(multi){q.mport=multi[2];loc=multi[1]+':'+q.mport.split(/[,-]/)[0];}
+        }
         let m = loc.match(/^(\[[^\]]+\]|[^:/\s]+):(\d+)$/);
         if (!m) throw Error('Проверьте адрес и порт сервера');
         p = { type, name, host: m[1].replace(/^\[|\]$/g, ''), port: +m[2], q, key: decode(auth) };
         if (type === 'ss' || (type === 'socks' && auth)) {
-          let plain = decode(auth);
+          let plain = legacySS ? auth : decode(auth);
           if (!plain.includes(':')) plain = un64(plain);
           let [first, rest] = cut(plain, ':');
           if (type === 'ss') {
-            p.method = first;
+            p.method = first.toLowerCase();
             p.key = rest;
             if (q.plugin) throw Error('Плагины Shadowsocks не поддерживаются');
           } else {
@@ -140,7 +148,12 @@ const Core = (() => {
     )
       throw Error('Транспорт не поддерживается');
     p.security = q.security || (['trojan', 'hysteria'].includes(type) ? 'tls' : 'none');
-    if (type === 'hysteria' && q.obfs) throw Error('Обфускация Hysteria не поддерживается');
+    if (type === 'hysteria') {
+      if (p.security !== 'tls') throw Error('Для Hysteria 2 требуется TLS');
+      if (q.obfs && q.obfs !== 'salamander') throw Error('Не поддерживается параметр obfs этого профиля');
+      if (q.obfs && !q['obfs-password']) throw Error('Не указан пароль obfs');
+      if (q.pinSHA256 || q.ech) throw Error('Параметры сертификата или ECH этой ссылки пока не поддерживаются');
+    }
     if (!['tls', 'none', 'reality'].includes(p.security)) throw Error('Неизвестный тип защиты');
     if (p.security === 'reality' && (!q.pbk || !q.sni)) throw Error('Для REALITY нужны pbk и sni');
     return p;
@@ -225,6 +238,37 @@ const Core = (() => {
     }
     return opts;
   }
+  function hyOptions(q) {
+    let fm={};
+    if(q.fm){
+      try {fm=JSON.parse(q.fm);} catch {throw Error('Некорректные настройки Hysteria 2');}
+      if(!fm || typeof fm!=='object')throw Error('Проверьте параметры QUIC');
+    }
+    const options={}, udp=[];
+    const congestion=String(fm.quicParams?.congestion || q.congestion || '').toLowerCase();
+    if (congestion) {
+      if(!['bbr','reno','brutal','force-brutal'].includes(congestion))throw Error('Неизвестная настройка QUIC');
+      options.quicParams={congestion};
+      for(const k of ['bbrProfile','brutalUp','brutalDown']){
+        const v=fm.quicParams?.[k];
+        if(typeof v==='string'||typeof v==='number')options.quicParams[k]=v;
+      }
+    }
+    const portList=q.mport || fm.udp?.find?.(x=>x.type==='udphop')?.settings?.remotePorts;
+    if(portList){
+      const ranges=String(portList).split(',');
+      if(ranges.length>100 || !ranges.every(part=>{
+        if(!/^\d{1,5}(-\d{1,5})?$/.test(part))return false;
+        const [lo,hi=lo]=part.split('-').map(Number);
+        return lo>=1 && hi>=lo && hi<=65535;
+      }))throw Error('Проверьте диапазон портов Hysteria 2');
+      udp.push({type:'udphop',settings:{mode:'intervalRemote',remotePorts:ranges.join(',')}});
+    }
+    const pass=q['obfs-password'] || fm.udp?.find?.(x=>x.type==='salamander')?.settings?.password;
+    if(typeof pass==='string' && pass)udp.push({type:'salamander',settings:{password:pass}});
+    if(udp.length)options.udp=udp;
+    return options;
+  }
   function outbound(p) {
     const { type, net, q, key, host, port, security } = p;
     const a = { address: host, port },
@@ -245,10 +289,14 @@ const Core = (() => {
     } else if (type === 'hysteria') {
       o.settings = { version: 2, ...a };
       streamSettings.hysteriaSettings = { version: 2, auth: key };
+      const options=hyOptions(q);
+      if(Object.keys(options).length)streamSettings.finalmask=options;
     } else {
       if (type === 'ss') {
         o.protocol = 'shadowsocks';
-        a.method = p.method;
+        a.method = p.method.trim().toLowerCase();
+        if(a.method==='chacha20-poly1305') a.method='chacha20-ietf-poly1305';
+        if(a.method==='xchacha20-poly1305')a.method='xchacha20-ietf-poly1305';
         a.password = key;
       }
       if (type === 'socks' && key) Object.assign(a, { user: key, pass: p.pass || '' });

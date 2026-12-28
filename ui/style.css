@@ -989,6 +989,54 @@ main {
   width: min(360px, 100%);
   margin-top: 15px;
 }
+.release {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--edge);
+  text-align: left;
+}
+.release .flex { min-width: 0; }
+.release b,.release small { display: block; line-height: 1.35; }
+.release b { font-size: 13px; font-weight: 600; }
+.release small { font-size: 11px; color: var(--mute); }
+#releaseGlyph { display: grid; place-items: center; color: var(--mute); }
+#releaseGlyph svg { width: 19px; height: 19px; }
+#releaseButton {
+  color: var(--blue);
+  border: 1px solid var(--line);
+  background: var(--bluebg);
+  min-height: 34px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 10px;
+  padding: 0 12px;
+}
+.release.available {
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--bluebg);
+  overflow: hidden;
+}
+.available #releaseGlyph { color: var(--blue); }
+.available #releaseButton { background: var(--button); color: var(--active); }
+.available #releaseButton:disabled { opacity: 1; }
+#releaseBar {position:absolute;left:0;right:0;bottom:0;height:3px;}
+#releaseBar i {display:block;background:var(--blue);height:100%;transition:width .2s;}
+@media(max-width:760px){
+  .under {flex-wrap:wrap}
+  .release {flex:0 0 100%;margin-top:2px}
+  #releaseButton {min-height:38px}
+}
+@media(min-width:761px) and (max-height:650px) {
+  #control #dial {--size:clamp(126px,27vh,175px);padding-bottom:14px;}
+  #control .orbit {margin-bottom:14px}
+}
 #selected {
   width: 100%;
   display: flex;
