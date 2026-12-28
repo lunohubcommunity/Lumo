@@ -25,12 +25,19 @@ node tests/validate.js .build/Lumo/xray.exe
 node tests/hwid.js
 node tests/select.js
 node tests/tun.js
+node tests/tun-dns.js .build/Lumo/xray.exe
+node tests/tun-dns.js .build/Lumo/xray.exe --live
+node tests/tun-ipv6.js .build/Lumo/xray.exe
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:x64 /out:.build\WindowsRoutes.exe tests\WindowsRoutes.cs
+& .\.build\WindowsRoutes.exe (Resolve-Path .build\Lumo\Lumo.exe).Path
 node tests/reality.js .build/Lumo/xray.exe
 node tests/traffic.js .build/Lumo
 node tests/reserve.js .build/Lumo
 ```
 
 Для теста reserve.js нужен интернет. Он запускает локальные серверы, намеренно останавливает один из них и проверяет возврат трафика после восстановления. Служба проверки соединения Xray делает HTTPS-запрос к www.gstatic.com.
+
+Тест tun-dns.js использует локальные входящие соединения вместо адаптера. Параметр --live включает запросы A и AAAA для www.gstatic.com через локальный VLESS и DNS через HTTPS. Во втором проходе тестовый сервер разрешает только резервный адрес 1.0.0.1. Тест tun-ipv6.js проверяет передачу TCP и UDP через локальный VLESS к ::1. WindowsRoutes проверяет выбор сетевого интерфейса для IPv4 и IPv6. Эти тесты не устанавливают драйвер и не меняют системные маршруты.
 
 Тест tun.js проверяет конфигурацию. Для проверки самой службы Android подключитесь к тестовому серверу, откройте сайт из другого приложения и отключите VPN кнопкой Lumo. Проверьте, что интерфейс VPN и уведомление исчезли, а таймер сбросился. Повторите подключение без перезапуска Lumo и проверьте доступ из другого приложения. Отдельно проверьте отключение через уведомление и через настройки VPN Android. При проверке Windows TUN убедитесь, что маршрут до контрольного сайта идёт через адаптер Lumo, а после отключения тестовый адаптер и его маршруты удалены.
 

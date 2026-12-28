@@ -28,6 +28,7 @@ const defaultOpts = {
   smart: false,
   reserve: true,
   doh: true,
+  dnsV4Only: false,
   monitor: true,
   sort: 'default',
   system: true,
@@ -843,15 +844,18 @@ function settings() {
             '<div class="menu" style="margin-top:12px">' +
             check('lan', 'Локальная сеть напрямую', db.opts.lan) +
             check('doh', 'DNS через HTTPS для 1.1.1.1 в VPN и TUN', db.opts.doh) +
+            (android ? '' : check('dnsV4Only', 'Только IPv4 в ответах DNS через HTTPS', db.opts.dnsV4Only)) +
             '</div>' +
-            field('dns', 'DNS для TUN (IPv4)', db.opts.dns) +
+            field('dns', android ? 'DNS для VPN (IPv4)' : 'DNS для TUN (IPv4 или IPv6)', db.opts.dns) +
+            (android ? '' : '<p>По умолчанию доступны IPv4 и IPv6. Если сервер не поддерживает IPv6, включите «Только IPv4» с DNS 1.1.1.1 и DNS через HTTPS. Сайты без IPv4 в этом режиме могут не открыться.</p>') +
             '<p>По умолчанию трафик идёт через выбранный сервер. Исключения по доменам работают для распознанных адресов HTTP, TLS и QUIC.</p>',
           () => {
             ensureIdle();
-            const dns = $('dns').value.trim(),
+            const dns = Core.dnsAddress($('dns').value, !android),
               bypass = $('domains').value.trim();
-            if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(dns) || dns.split('.').some((n) => +n > 255))
-              throw Error('Проверьте IPv4-адрес DNS');
+            const dnsV4Only = !android && $('dnsV4Only').checked;
+            if (dnsV4Only && (dns !== '1.1.1.1' || !$('doh').checked))
+              throw Error('Для «Только IPv4» выберите 1.1.1.1 и DNS через HTTPS');
             if (
               bypass &&
               !bypass
@@ -860,7 +864,7 @@ function settings() {
                 .every((s) => /^[a-z0-9.-]+$/i.test(s))
             )
               throw Error('Введите домены без https:// и путей');
-            Object.assign(db.opts, { dns, bypass, lan: $('lan').checked, doh: $('doh').checked });
+            Object.assign(db.opts, { dns, dnsV4Only, bypass, lan: $('lan').checked, doh: $('doh').checked });
             hide();
             change();
           },
@@ -1407,7 +1411,7 @@ function eventsDialog() {
 }
 function aboutDialog() {
   dialog(
-    'Lumo 1.5.2',
+    'Lumo 1.5.3',
     '<p>Клиент Xray 26.12.22 для ' +
       (android ? 'Android' : 'Windows x64') +
       '. Для подписок Lumo передаёт провайдеру модель, ОС и отдельный HWID для его домена. Исходный системный идентификатор остаётся на устройстве' +

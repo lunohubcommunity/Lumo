@@ -35,53 +35,76 @@ class Lumo:Form {
  readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=24000000};
  Process proc;
  bool tunActive;
- [DllImport("iphlpapi.dll")] static extern uint GetBestInterface(uint addr,out uint index);
+ [DllImport("iphlpapi.dll")] static extern uint GetBestInterfaceEx([In] byte[] address,out uint index);
  static readonly IPAddress TunnelAddress=IPAddress.Parse("172.28.77.1");
- static int TunIndex(){
-  foreach(var nic in NetworkInterface.GetAllNetworkInterfaces()){
-   if(nic.Name!="Lumo"||nic.OperationalStatus!=OperationalStatus.Up)continue;
-   var props=nic.GetIPProperties();
-   foreach(var a in props.UnicastAddresses)
-    if(a.Address.Equals(TunnelAddress))return props.GetIPv4Properties().Index;
-  }
+ static readonly IPAddress TunnelAddress6=IPAddress.Parse("fd71:5:77::1");
+ static int InterfaceFor(IPAddress source){
+  try{
+   foreach(var nic in NetworkInterface.GetAllNetworkInterfaces()){
+    if(nic.Name!="Lumo"||nic.OperationalStatus!=OperationalStatus.Up)continue;
+    var props=nic.GetIPProperties();
+    foreach(var a in props.UnicastAddresses){
+     if(!a.Address.Equals(source)||a.DuplicateAddressDetectionState!=DuplicateAddressDetectionState.Preferred)continue;
+     return source.AddressFamily==AddressFamily.InterNetworkV6?
+      props.GetIPv6Properties().Index:props.GetIPv4Properties().Index;
+    }
+   }
+  }catch(NetworkInformationException){}
   return -1;
  }
+ static int TunIndex(){return InterfaceFor(TunnelAddress);}
  static bool ThroughTun(IPAddress address,int index){
+  if(index<=0)return false;
+  var socketAddress=new IPEndPoint(address,0).Serialize();
+  var bytes=new byte[socketAddress.Size];
+  for(int i=0;i<bytes.Length;i++)bytes[i]=socketAddress[i];
   uint best;
-  return index>0&&address.AddressFamily==AddressFamily.InterNetwork&&
-    GetBestInterface(BitConverter.ToUInt32(address.GetAddressBytes(),0),out best)==0&&best==(uint)index;
+  return GetBestInterfaceEx(bytes,out best)==0&&best==(uint)index;
  }
- // Verify the OS route and use the actual tunnel address. No proxy or direct fallback.
- static int TunCheck(bool secondary){
-  int index=TunIndex();
-  if(index<0)return -2;
+ // Only try addresses routed to Lumo. A stalled address family must not block the other.
+ static async Task<int> TunCheck(bool secondary){
+  int index=TunIndex(),index6=InterfaceFor(TunnelAddress6);
+  if(index<0&&index6<0)return -2;
   string host=secondary?"cp.cloudflare.com":"www.gstatic.com";
   var sw=Stopwatch.StartNew();
   IPAddress[] addresses;
   try{
    var lookup=Dns.GetHostAddressesAsync(host);
-   if(!lookup.Wait(4500))return -3;
-   addresses=lookup.Result;
+   if(await Task.WhenAny(lookup,Task.Delay(8500))!=lookup)return -3;
+   addresses=await lookup;
+   if(addresses.Length==0)return -3;
   }catch{return -3;}
-  var dest=Array.Find(addresses,ip=>ThroughTun(ip,index));
-  if(dest==null)return -2;
+  var v4=Array.Find(addresses,ip=>ip.AddressFamily==AddressFamily.InterNetwork&&ThroughTun(ip,index));
+  var v6=Array.Find(addresses,ip=>ip.AddressFamily==AddressFamily.InterNetworkV6&&ThroughTun(ip,index6));
+  if(v4==null&&v6==null)return -2;
+  using(var stop=new CancellationTokenSource(6500)){
+   var attempts=new List<Task<bool>>();
+   if(v6!=null)attempts.Add(TunRequest(host,TunnelAddress6,v6,stop.Token));
+   if(v4!=null)attempts.Add(TunRequest(host,TunnelAddress,v4,stop.Token));
+   while(attempts.Count>0){
+    var done=await Task.WhenAny(attempts);
+    attempts.Remove(done);
+    if(await done){stop.Cancel();return Math.Max(1,(int)sw.ElapsedMilliseconds);}
+   }
+  }
+  return -1;
+ }
+ static async Task<bool> TunRequest(string host,IPAddress source,IPAddress dest,CancellationToken cancel){
   try{
-   using(var client=new TcpClient(new IPEndPoint(TunnelAddress,0))){
-    client.ReceiveTimeout=client.SendTimeout=4500;
-    if(!client.ConnectAsync(dest,443).Wait(5000))return -1;
+   using(var client=new TcpClient(new IPEndPoint(source,0)))
+   using(cancel.Register(client.Close)){
+    await client.ConnectAsync(dest,443);
     using(var tls=new SslStream(client.GetStream(),false)){
-     tls.ReadTimeout=tls.WriteTimeout=4500;
-     if(!tls.AuthenticateAsClientAsync(host,null,System.Security.Authentication.SslProtocols.Tls12,false).Wait(4500))return -1;
+     await tls.AuthenticateAsClientAsync(host,null,System.Security.Authentication.SslProtocols.Tls12,false);
      var data=Encoding.ASCII.GetBytes("GET /generate_204 HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n");
-     tls.Write(data,0,data.Length);
+     await tls.WriteAsync(data,0,data.Length,cancel);
      using(var reader=new StreamReader(tls,Encoding.ASCII)){
-      var status=reader.ReadLine();
-      return status!=null&&(status.StartsWith("HTTP/1.1 204 ")||status.StartsWith("HTTP/1.0 204 "))?
-       Math.Max(1,(int)sw.ElapsedMilliseconds):-1;
+      var status=await reader.ReadLineAsync();
+      return status!=null&&(status.StartsWith("HTTP/1.1 204 ")||status.StartsWith("HTTP/1.0 204 "));
      }
     }
    }
-  }catch{return -1;}
+  }catch{return false;}
  }
  readonly string updateDir=Path.Combine(Data,"Updates");
  Updates available;
@@ -106,7 +129,7 @@ class Lumo:Form {
   }
  }
  Lumo(){
-  Text="Lumo 1.5.2";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="Lumo 1.5.3";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(20,22,27);
   StartPosition=FormStartPosition.CenterScreen;
   double ratio;
@@ -219,7 +242,7 @@ class Lumo:Form {
    if(!ready||p!=proc||p.HasExited)throw new Exception("Xray не запустился. Проверьте ключ, порт и права для TUN.");
    if(r.mode=="tun"){
     for(int i=0;i<40 && p==proc && !p.HasExited;i++){
-     if(TunIndex()>0){tunActive=true;break;}
+     if(TunIndex()>0||InterfaceFor(TunnelAddress6)>0){tunActive=true;break;}
      await Task.Delay(125);
     }
     if(!tunActive)throw new Exception("Не удалось открыть адаптер Lumo. Проверьте Wintun и другие VPN.");
@@ -306,7 +329,7 @@ class Lumo:Form {
    for(int i=0;i<5;i++){
     var req=(HttpWebRequest)WebRequest.Create(u);
     req.AllowAutoRedirect=false;req.Timeout=check?7000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
-    req.UserAgent="Lumo/1.5.2 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    req.UserAgent="Lumo/1.5.3 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
     if(r.mode=="probe")req.Timeout=req.ReadWriteTimeout=4000;
     if(!check&&u.GetLeftPart(UriPartial.Authority)==origin)SubscriptionHeaders(req);
     req.Proxy=check?new WebProxy("http://127.0.0.1:"+r.port,false):null;

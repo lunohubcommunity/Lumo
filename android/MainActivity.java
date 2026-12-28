@@ -280,7 +280,7 @@ public final class MainActivity extends Activity {
    HttpURLConnection c=(HttpURLConnection)url.openConnection(proxy);
    try{
     c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-    c.setRequestProperty("User-Agent","Lumo/1.5.2 (Android; Xray)");
+    c.setRequestProperty("User-Agent","Lumo/1.5.3 (Android; Xray)");
     if(!check&&origin.equalsIgnoreCase(url.getAuthority()))subscriptionHeaders(c);
     c.setConnectTimeout(check?6000:15000);c.setReadTimeout(check?6000:15000);
     int status=c.getResponseCode();

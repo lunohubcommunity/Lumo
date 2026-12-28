@@ -359,6 +359,18 @@ const Core = (() => {
       };
     return o;
   }
+  function dnsAddress(value, allowV6) {
+    const text = value.trim();
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(text) && text.split('.').every(n => Number(n) <= 255))
+      return text.split('.').map(Number).join('.');
+    if (allowV6 && text.includes(':') && /^[0-9a-f:.]+$/i.test(text)) {
+      try {
+        const address = new URL('http://[' + text + ']/').hostname.slice(1,-1);
+        if (address && address !== '::' && !/^ff/i.test(address)) return address;
+      } catch (_) {}
+    }
+    throw Error(allowV6 ? 'Проверьте адрес DNS (IPv4 или IPv6)' : 'Проверьте IPv4-адрес DNS');
+  }
   function config(p, opt = {}) {
     const strict = opt.smart === 'reality';
     if (strict && (!isReality(p) || (opt.backupProfile && !isReality(opt.backupProfile))))
@@ -400,14 +412,19 @@ const Core = (() => {
         sniffing,
       },
     ];
-    if (opt.mode === 'tun' || opt.android) {
+    const tunnel = opt.mode === 'tun' || opt.android;
+    const encryptedDNS = tunnel && (!opt.dns || opt.dns === '1.1.1.1') && opt.doh !== false;
+    // On-link DNS peers stay on Wintun even when a physical adapter has a
+    // more specific route for the public resolver. Xray handles both peers.
+    const peers = ['172.28.77.2', 'fd71:5:77::2'];
+    if (tunnel) {
       const settings = opt.android
         ? { name: 'lumo', mtu: 1400 }
         : {
             name: 'Lumo',
             mtu: 1400,
             gateway: ['172.28.77.1/30', 'fd71:5:77::1/126'],
-            dns: [opt.dns || '1.1.1.1'],
+            dns: encryptedDNS ? peers : [opt.dns || '1.1.1.1'],
             autoSystemRoutingTable: ['0.0.0.0/0', '::/0'],
             autoOutboundsInterface: 'auto',
             autoSystemWfpBlockLeak: ['dns', 'misconfigtun'],
@@ -415,15 +432,17 @@ const Core = (() => {
       inbounds.push({ tag: 'vpn', protocol: 'tun', settings, sniffing });
     }
     const outbounds = [build(p), { tag: 'direct', protocol: 'freedom' }];
-    const tunnel = opt.mode === 'tun' || opt.android;
-    const encryptedDNS = tunnel && (!opt.dns || opt.dns === '1.1.1.1') && opt.doh !== false;
     if (encryptedDNS) {
       // Route the resolver itself through the selected server, never through a LAN exception.
       rules.unshift(
         { type: 'field', inboundTag: ['lumo-resolver'], outboundTag: 'proxy' },
-        { type: 'field', inboundTag: ['vpn'], port: '53', ip: ['1.1.1.1'], outboundTag: 'dns-out' },
+        { type: 'field', inboundTag: ['vpn'], network:'tcp,udp', port: '53',
+          ip: opt.android ? ['1.1.1.1'] : [...peers,'1.1.1.1'], outboundTag: 'dns-out' },
       );
-      outbounds.push({ tag: 'dns-out', protocol: 'dns', settings: {} });
+      // Answer AAAA immediately with NODATA only when the user requests IPv4 DNS.
+      const settings = !opt.android && opt.dnsV4Only
+        ? { rules: [{ qType: 28, action: 'return', rCode: 0 }] } : {};
+      outbounds.push({ tag: 'dns-out', protocol: 'dns', settings });
     }
     const routing = { domainStrategy: 'AsIs', rules };
     let observatory;
@@ -445,13 +464,15 @@ const Core = (() => {
     }
     return {
       ...(observatory ? {observatory} : {}),
-      ...(encryptedDNS ? { dns: { tag: 'lumo-resolver', servers: ['https://1.1.1.1/dns-query'] } } : {}),
+      ...(encryptedDNS ? { dns: { tag: 'lumo-resolver', servers: opt.android
+        ? ['https://1.1.1.1/dns-query']
+        : ['https://1.1.1.1/dns-query','https://1.0.0.1/dns-query'] } } : {}),
       log: { loglevel: 'warning' },
       inbounds,
       outbounds,
       routing,
     };
   }
-  return { parse, list, config, un64, outbound, subscription, deviceNotice, isReality, autoName };
+  return { parse, list, config, un64, outbound, subscription, deviceNotice, isReality, autoName, dnsAddress };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
