@@ -40,6 +40,37 @@ let db = { groups: [], chosen: '', opts: { ...defaultOpts } },
   saving = Promise.resolve();
 const nodes = () => db.groups.flatMap((g) => g.nodes);
 const current = () => nodes().find((p) => p.id === db.chosen);
+const currentGroup = () => db.groups.find(g => g.nodes.some(p => p.id === db.chosen));
+const realityMode = () => db.opts.smart === 'reality';
+const autoProfile = {name:'🇪🇺 Авто выбор 🚀', type:'vless', net:'tcp', security:'reality'};
+const hasReality = g => !!g?.nodes.some(Core.isReality);
+function selectReality(g) {
+  const first = g.nodes.find(Core.isReality);
+  if (!first) return false;
+  if (!g.nodes.some(p => p.id === db.chosen && Core.isReality(p))) db.chosen = first.id;
+  db.opts.smart = 'reality';
+  return true;
+}
+function autoDetails(g) {
+  const peers = g.nodes.filter(Core.isReality);
+  const active = realityMode() && currentGroup() === g && st === 'on';
+  const info = ['VLESS / TCP / REALITY / JSON', 'Серверов в группе — ' + peers.length,
+    active ? 'Основной — ' + current().name : 'Lumo проверит доступ через HTTPS перед подключением.',
+    active && reserveNode ? 'Резерв — ' + reserveNode.name : ''].filter(Boolean);
+  menu('Авто выбор 🚀', [
+    st === 'off' && ['zap','Выбрать этот режим',()=>{ hide(); activateReality(g); }],
+    st === 'off' && ['gauge','Проверить серверы REALITY',()=>{ hide(); ping(peers); }],
+    active && ['gauge','Проверить связь',()=>{ hide(); if (!checking) runCheck(false); }],
+    ['logs','Журнал событий',eventsDialog],
+  ], info.join(' · '));
+}
+function activateReality(g) {
+  if (st !== 'off' || selecting || switching || pending || checking)
+    return notify('Сначала отключитесь и дождитесь завершения проверки');
+  if (!selectReality(g)) return notify('В группе нет VLESS / TCP / REALITY. Обновите подписку.');
+  change();
+  notify('Выбран VLESS REALITY. Нажмите кнопку подключения.');
+}
 const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 const esc = (s) =>
   String(s ?? '').replace(
@@ -172,7 +203,7 @@ function proto(p) {
 function sub(p) {
   return esc(
     [proto(p), p.net === 'hysteria' ? '' : p.net, p.security === 'none' ? '' : p.security.toUpperCase(),
-      p.raw?.startsWith('{') ? 'JSON' : '']
+      p === autoProfile || p.raw?.startsWith('{') ? 'JSON' : '']
       .filter(Boolean)
       .join(' / ')
       .toUpperCase(),
@@ -180,6 +211,9 @@ function sub(p) {
 }
 function drawControl() {
   const p = current(),
+    group = currentGroup(),
+    auto = realityMode() && hasReality(group),
+    card = auto ? autoProfile : p,
     busy = st === 'busy',
     on = st === 'on';
   $('dial').className = selecting ? 'busy' : st;
@@ -201,16 +235,17 @@ function drawControl() {
           : 'Проверка связи'
       : 'Отключено';
   $('selected').innerHTML =
-    (p ? flag(p) : '<span class="world">' + ico('globe') + '</span>') +
+    (card ? flag(card) : '<span class="world">' + ico('globe') + '</span>') +
     '<span class="flex"><span class="ell srvname">' +
-    (p ? label(p) : 'Сервер не выбран') +
+    (card ? label(card) : 'Сервер не выбран') +
     '</span><small class="ell">' +
-    (p ? on && reserveNode ? 'Авто · резерв — ' + esc(reserveNode.name) : sub(p) : 'Добавьте подписку или ключ') +
+    (auto ? sub(card) : p ? on && reserveNode ? 'Авто · резерв — ' + esc(reserveNode.name) : sub(p) : 'Добавьте подписку или ключ') +
     '</small></span>' +
     ico('chevron-right');
   $('pingLabel').textContent = pingJob ? 'Стоп' : checking ? 'Проверка' : on ? 'Связь' : 'Пинг';
   $('ping').disabled = !p || busy || (checking && !pingJob) || pending || !!selecting || !!window.installing;
-  const canSwitch = on && db.groups.some(g => g.nodes.includes(p) && g.nodes.length > 1);
+  const realitySwitch = realityMode() || hasReality(group);
+  const canSwitch = on && !!group?.nodes.some(n => n !== p && (!realitySwitch || Core.isReality(n)));
   $('smart').lastElementChild.textContent = canSwitch ? 'Сменить' : 'Авто';
   $('smart').title = canSwitch ? 'Подобрать другой сервер' : 'Автоподбор в текущей группе';
   $('smart').setAttribute('aria-label', $('smart').title);
@@ -241,14 +276,19 @@ function drawList() {
   $('sort').style.color = db.opts.sort === 'default' ? '' : 'var(--blue)';
   $('count').textContent = nodes().length || '';
   $('sort').classList.toggle('spin', pending);
+  const activeGroup = currentGroup();
   let html = '';
   for (const g of db.groups) {
+    const available = hasReality(g);
+    const autoSelected = realityMode() && g === activeGroup && available;
+    const showAuto = available && !filterStar &&
+      [autoProfile.name,sub(autoProfile),g.name].join(' ').toLowerCase().includes(q);
     let ps = g.nodes.filter(
       (p) =>
         (!filterStar || p.star) &&
         [p.name, p.host, p.type, p.net, g.name].join(' ').toLowerCase().includes(q),
     );
-    if (!ps.length && (!g.deviceMessage || filterStar || (q && !g.name.toLowerCase().includes(q)))) continue;
+    if (!ps.length && !showAuto && (!g.deviceMessage || filterStar || (q && !g.name.toLowerCase().includes(q)))) continue;
     if (db.opts.sort === 'ping')
       ps.sort((a, b) => (pings[a.id] > 0 ? pings[a.id] : 1e6) - (pings[b.id] > 0 ? pings[b.id] : 1e6));
     if (db.opts.sort === 'name') ps.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
@@ -273,10 +313,20 @@ function drawList() {
       html += '<div class="hwid-note" role="status">' + esc(g.deviceMessage) +
         '<button data-act="refresh"' + (pending ? ' disabled' : '') + '>' +
         (pending ? 'Обновляем…' : 'Обновить подписку') + '</button></div>';
+    if (!fold && showAuto) {
+      const delay = autoSelected && st === 'on' && pings[db.chosen];
+      html += '<div class="row server ' + (autoSelected ? 'selected' : '') + '">' +
+        '<button class="flex pick" data-act="reality" aria-pressed="' + autoSelected + '">' +
+        flag(autoProfile) + '<span class="flex"><span class="ell"><b>' + label(autoProfile) +
+        '</b></span><small class="ell">' + sub(autoProfile) + '</small></span><span class="signal">' +
+        (delay > 0 ? delay + ' мс' : autoSelected ? ico('check') : ico('zap')) +
+        '</span></button><button class="more" data-act="reality-info" aria-label="Об автовыборе REALITY">' +
+        ico('chevron-right') + '</button></div>';
+    }
     if (!fold)
       for (const p of ps) {
         const t = failedTests.has(p.id) ? -2 : pings[p.id],
-          sel = p.id === db.chosen;
+          sel = !autoSelected && p.id === db.chosen;
         html +=
           '<div class="row server ' +
           (sel ? 'selected' : '') +
@@ -288,7 +338,7 @@ function drawList() {
           flag(p) +
           '<span class="flex"><span class="ell"><b>' +
           (p.star ? '★ ' : '') +
-          label(p) +
+          (available && Core.autoName(p.name) ? proto(p) + ' · вручную' : label(p)) +
           '</b></span><small class="ell">' +
           sub(p) +
           '</small></span><span class="signal ' +
@@ -538,7 +588,10 @@ async function importText(s, alias, onlyURL = false) {
     fresh = ps.filter((p) => !seen.has(p.raw));
   if (!fresh.length) throw Error('Эти серверы уже добавлены');
   g.nodes.push(...fresh.map((p) => ({ ...p, id: id() })));
-  if (!current()) db.chosen = g.nodes[0].id;
+  if (!current()) {
+    db.chosen = g.nodes[0].id;
+    if (Core.autoName(current().name) || db.opts.smart) selectReality(g);
+  }
   collapsed.delete(g.id);
   hide();
   resetSearch();
@@ -585,7 +638,10 @@ async function refresh(groups) {
         g.time = Date.now();
         g.info = res.info;
         collapsed.delete(g.id);
-        if (!current()) db.chosen = fresh[0].id;
+        if (!current()) {
+          db.chosen = fresh[0].id;
+          if (Core.autoName(fresh[0].name) || db.opts.smart) selectReality(g);
+        } else if (db.opts.smart && currentGroup() === g) selectReality(g);
         ok++;
         bad += skipped;
         log('Подписка обновлена, серверов — ' + fresh.length);
@@ -649,7 +705,11 @@ function groupMenu(g) {
   ]);
 }
 function repair() {
-  if (!current()) db.chosen = nodes()[0]?.id || '';
+  if (!current()) {
+    db.chosen = nodes()[0]?.id || '';
+    if (!db.chosen) db.opts.smart = false;
+    else if (db.opts.smart) selectReality(currentGroup());
+  }
 }
 function rename(p) {
   form('Переименовать', field('newname', 'Название', p.name), () => {
@@ -865,8 +925,8 @@ function settings() {
     ['info', 'О приложении', () => aboutDialog()],
   ]);
 }
-function probeServer(node) {
-  return call('probe', {value:JSON.stringify(Core.config(node,{port:db.opts.port})),port:db.opts.port});
+function probeServer(node, smart = false) {
+  return call('probe', {value:JSON.stringify(Core.config(node,{port:db.opts.port,smart})),port:db.opts.port});
 }
 async function ping(ps) {
   if (selecting || st !== 'off' || checking || pending || !ps.length || window.installing) return false;
@@ -960,6 +1020,7 @@ async function chooseBest(p, skipId) {
   redraw();
   try {
     const found = await selectServer(group.nodes.filter(node => node.id !== skipId), {
+      eligible: realityMode() ? Core.isReality : null,
       preferred: p.id,
       reserve: db.opts.reserve,
       cleanup: () => android ? Promise.resolve() : call('cancelProbes'),
@@ -970,7 +1031,7 @@ async function chooseBest(p, skipId) {
       progress: text => { job.text = text; drawControl(); },
       probe: node => {
         drawList();
-        return probeServer(node);
+        return probeServer(node, db.opts.smart);
       },
     });
     if (job.cancel || !found || st !== 'off') return;
@@ -980,7 +1041,7 @@ async function chooseBest(p, skipId) {
     db.chosen = found.candidate.id;
     resetSearch();
     persist();
-    log('Автоподбор · проверка через сервер за ' + found.ms + ' мс');
+    log((realityMode() ? 'Авто · VLESS REALITY · ' : 'Автоподбор · ') + found.ms + ' мс');
     if (db.opts.reserve) log(reserveNode ? 'Подготовлен резервный сервер' : 'Доступен один проверенный сервер');
     return found.candidate;
   } finally {
@@ -1014,6 +1075,10 @@ async function toggle(skipId) {
   }
   try {
     if (db.opts.smart) {
+      if (!realityMode() && hasReality(currentGroup())) {
+        selectReality(currentGroup());
+        p = current();
+      }
       p = await chooseBest(p, skipId);
       if (!p) return;
     }
@@ -1053,6 +1118,12 @@ $('items').onclick = (e) => {
       collapsed.has(g.id) ? collapsed.delete(g.id) : collapsed.add(g.id);
       drawList();
       break;
+    case 'reality':
+      activateReality(g);
+      break;
+    case 'reality-info':
+      autoDetails(g);
+      break;
     case 'select':
       if (selecting || switching) return notify('Сначала отмените автоподбор');
       if (st !== 'off') {
@@ -1067,7 +1138,7 @@ $('items').onclick = (e) => {
         change();
         if(smart) notify('Нажмите кнопку подключения для проверки серверов группы');
       };
-      if (g.nodes.length > 1 && /авто[\s-]*выбор|auto[\s-]*(select|choice)/i.test(p.name)) {
+      if (!hasReality(g) && g.nodes.length > 1 && Core.autoName(p.name)) {
         menu('Автовыбор', [
           ['zap','Подобрать рабочий сервер группы',()=>choose(true)],
           ['server','Только этот профиль · '+proto(p),()=>choose(false)]
@@ -1106,12 +1177,13 @@ $('smart').onclick = () => {
         switching = false;
         drawControl();
       }
-      db.opts.smart = true;
+      if (!selectReality(currentGroup()) && !realityMode()) db.opts.smart = true;
       change();
       await toggle(skipId);
     }, 'Отключиться и подобрать другой');
     return;
   }
+  if (!db.opts.smart && hasReality(currentGroup())) return activateReality(currentGroup());
   db.opts.smart = !db.opts.smart;
   change();
   notify(db.opts.smart
@@ -1170,6 +1242,7 @@ document.addEventListener('keydown', (e) => {
 $('selected').onclick = () => {
   const p = current();
   if (!p) return addMenu();
+  if (realityMode() && hasReality(currentGroup())) return autoDetails(currentGroup());
   nodeMenu(
     db.groups.find((g) => g.nodes.includes(p)),
     p,
@@ -1201,6 +1274,12 @@ async function init() {
     }
     const state = await call('status');
     receive(state);
+    if (state.state === 'off' && !db.autoMigration15) {
+      const g = currentGroup();
+      if (g && (db.opts.smart || Core.autoName(current().name))) selectReality(g);
+      db.autoMigration15 = true;
+      if (data) change();
+    }
     log('Lumo запущен');
     autoUpdate();
   } catch (e) {
@@ -1300,7 +1379,7 @@ function eventsDialog() {
 }
 function aboutDialog() {
   dialog(
-    'Lumo 1.4',
+    'Lumo 1.5',
     '<p>Клиент Xray 26.12.22 для ' +
       (android ? 'Android' : 'Windows x64') +
       '. Для подписок Lumo передаёт провайдеру модель, ОС и отдельный HWID для его домена. Исходный системный идентификатор остаётся на устройстве' +

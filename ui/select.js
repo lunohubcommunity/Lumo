@@ -1,6 +1,10 @@
 'use strict';
 // TCP is only a shortlist. Confirm that the server actually carries HTTPS.
 async function selectServer(pool, io) {
+  if (io.eligible) {
+    pool = pool.filter(io.eligible);
+    if (!pool.length) throw Error('Нет подходящих серверов VLESS / TCP / REALITY. Обновите подписку или выберите сервер вручную.');
+  }
   const tcp = new Map(),
     udp = [];
   for (const p of pool) {

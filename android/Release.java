@@ -10,7 +10,7 @@ import java.util.Base64;
 import java.util.function.IntConsumer;
 
 final class Release {
- static final String CURRENT="1.4.0";
+ static final String CURRENT="1.5.0";
  static final String INDEX="https://raw.githubusercontent.com/lunohubcommunity/Lumo/main/updates/latest.txt";
  static final String MODULUS="pSEV0/dhjQoqy4tJTk58piQyl5XtWEKxJ7YVZL8knLGr0AjicsMQDaGoHKNLGb9w/WN8OPu8PCJNPLuOG8Lasht6hUNjMs5cgnfE9M+NvXBtL12uWXvWbiaytY3kJXY5vrxf/LMaoiWNkFveT3YZpQ0njfhenb6mMTTiU0lQkXP2tXnYz5OPIJV63H1EnNwJn7jNG37AQBGC1WxZAWRHxXWT/Q5EsDB7XBOajbjRELmP8vmHT1iQIP/h3wt1abY1YLDuLzz/aDgBJmyy8NVFl0g5vpCcRn0GW8DaePb0ziLSSRu1PtZw0vUNg5IA2YRpF8uw/UFwGbhahgnsxHWADrOOjodhvsrULVTlu40VO1F3sfgB6kl760PzLrgNG6YzUe0AfZKa6LBc1ef+HOFc3OXPYRlRr0nqXkJsTQT312kr3muQ+/ohoC5EKj0i59XGjicup4yTGr1awm1/Vx6ymKAb8OYiORkWJ9eva28/RAdEKHGTxpTxRYX46hqYBghF";
  final String version;

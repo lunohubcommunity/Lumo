@@ -158,6 +158,25 @@ const Core = (() => {
     if (p.security === 'reality' && (!q.pbk || !q.sni)) throw Error('Для REALITY нужны pbk и sni');
     return p;
   }
+  const autoName = (name) => /авто[\s-]*выбор|auto[\s-]*(select|choice)/i.test(name);
+  const isReality = (p) => p?.type === 'vless' && ['tcp','raw'].includes(p.net) &&
+    p.security === 'reality' && !!p.key && !!p.q?.sni && !!p.q?.pbk;
+
+  // Extract individual endpoints from a provider's auto profile. Never execute
+  // provider-supplied listeners, routing, proxy chains or local file settings.
+  function expandAuto(line) {
+    if (!Array.isArray(line?.outbounds) || line.outbounds.length < 2 || deviceNotice(line.remarks) ||
+        !(autoName(line.remarks) || line.routing?.balancers?.length)) return [line];
+    const peers = line.outbounds.filter(o => {
+      const t = o?.streamSettings;
+      return o?.protocol === 'vless' && t?.security === 'reality' &&
+        ['tcp','raw'].includes(t.network || 'tcp') && !o.proxySettings && !t.sockopt?.dialerProxy;
+    });
+    if (!peers.length) return [line];
+    return peers.map((o, i) => ({
+      remarks: String(o.tag || 'REALITY ' + (i+1)).slice(0,150), outbounds:[o]
+    }));
+  }
   function list(input) {
     let s = input.trim().replace(/^\uFEFF/, '');
     if (!s || s.length > 2e6) throw Error('Пустые данные или превышен лимит 2 МБ');
@@ -171,6 +190,8 @@ const Core = (() => {
           .split(/\r?\n/)
           .map((x) => x.trim())
           .filter((x) => x && !x.startsWith('#'));
+    if (lines.length > 1500) throw Error('Лимит 1500 серверов');
+    lines = lines.flatMap(expandAuto);
     if (lines.length > 1500) throw Error('Лимит 1500 серверов');
     const nodes = [],
       seen = new Set();
@@ -336,6 +357,10 @@ const Core = (() => {
     return o;
   }
   function config(p, opt = {}) {
+    const strict = opt.smart === 'reality';
+    if (strict && (!isReality(p) || (opt.backupProfile && !isReality(opt.backupProfile))))
+      throw Error('Для автовыбора нужны серверы VLESS / TCP / REALITY');
+    const build = profile => outbound(strict ? { ...profile, net:'tcp' } : profile);
     const rules = [],
       domains = (opt.bypass || '')
         .split(/[,\s]+/)
@@ -386,7 +411,7 @@ const Core = (() => {
           };
       inbounds.push({ tag: 'vpn', protocol: 'tun', settings, sniffing });
     }
-    const outbounds = [outbound(p), { tag: 'direct', protocol: 'freedom' }];
+    const outbounds = [build(p), { tag: 'direct', protocol: 'freedom' }];
     const tunnel = opt.mode === 'tun' || opt.android;
     const encryptedDNS = tunnel && (!opt.dns || opt.dns === '1.1.1.1') && opt.doh !== false;
     if (encryptedDNS) {
@@ -400,7 +425,7 @@ const Core = (() => {
     const routing = { domainStrategy: 'AsIs', rules };
     let observatory;
     if (opt.backupProfile && opt.backupProfile !== p) {
-      const backup = outbound(opt.backupProfile);
+      const backup = build(opt.backupProfile);
       backup.tag = 'reserve';
       outbounds.push(backup);
       // Use one primary until the observatory detects an outage. Never fail over to freedom.
@@ -423,6 +448,6 @@ const Core = (() => {
       routing,
     };
   }
-  return { parse, list, config, un64, outbound, subscription, deviceNotice };
+  return { parse, list, config, un64, outbound, subscription, deviceNotice, isReality, autoName };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
