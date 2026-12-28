@@ -42,7 +42,7 @@ const Core = (() => {
       encryption: u.encryption,
       q: {
         type: net,
-        security: t.security?.toLowerCase(),
+        security: t.security && t.security.toLowerCase(),
         sni: tls.serverName || r.serverName,
         fp: tls.fingerprint || r.fingerprint,
         pbk: r.password || r.publicKey,
@@ -50,7 +50,7 @@ const Core = (() => {
         spx: r.spiderX,
         alpn: (tls.alpn || []).join(','),
         path: v.path,
-        host: v.host || v.headers?.Host || v.headers?.host,
+        host: v.host || (v.headers && (v.headers.Host || v.headers.host)),
         serviceName: v.serviceName,
         authority: v.authority,
         mode: v.mode,
@@ -70,8 +70,9 @@ const Core = (() => {
       if (['hy2', 'hysteria2'].includes(type)) type = 'hysteria';
       let [main, remark] = cut(body, '#'),
         [addr, params] = cut(main, '?');
-      const q = Object.fromEntries(new URLSearchParams(params)),
+      const q = Object.create(null),
         name = decode(remark);
+      new URLSearchParams(params).forEach((value,key)=>{q[key]=value;});
       if (type === 'vmess' && !addr.includes('@')) {
         const j = JSON.parse(un64(addr));
         p = {
@@ -159,18 +160,18 @@ const Core = (() => {
     return p;
   }
   const autoName = (name) => /авто[\s_-]*(?:выбор|подбор)|auto[\s_-]*(?:select|choice)/i.test(name);
-  const isReality = (p) => p?.type === 'vless' && ['tcp','raw'].includes(p.net) &&
-    p.security === 'reality' && !!p.key && !!p.q?.sni && !!p.q?.pbk;
+  const isReality = (p) => !!p && p.type === 'vless' && ['tcp','raw'].includes(p.net) &&
+    p.security === 'reality' && !!p.key && !!p.q && !!p.q.sni && !!p.q.pbk;
 
   // Extract individual endpoints from a provider's auto profile. Never execute
   // provider-supplied listeners, routing, proxy chains or local file settings.
   function expandAuto(line) {
-    if (!Array.isArray(line?.outbounds) || line.outbounds.length < 2 || deviceNotice(line.remarks) ||
-        !(autoName(line.remarks) || line.routing?.balancers?.length)) return [line];
+    if (!line || !Array.isArray(line.outbounds) || line.outbounds.length < 2 || deviceNotice(line.remarks) ||
+        !(autoName(line.remarks) || (line.routing && line.routing.balancers && line.routing.balancers.length))) return [line];
     const peers = line.outbounds.filter(o => {
-      const t = o?.streamSettings;
-      return o?.protocol === 'vless' && String(t?.security).toLowerCase() === 'reality' &&
-        ['tcp','raw'].includes(String(t.network || 'tcp').toLowerCase()) && !o.proxySettings && !t.sockopt?.dialerProxy;
+      const t = o && o.streamSettings;
+      return t && o.protocol === 'vless' && String(t.security).toLowerCase() === 'reality' &&
+        ['tcp','raw'].includes(String(t.network || 'tcp').toLowerCase()) && !o.proxySettings && !(t.sockopt && t.sockopt.dialerProxy);
     });
     if (!peers.length) return [line];
     return peers.map((o, i) => ({
@@ -191,7 +192,7 @@ const Core = (() => {
           .map((x) => x.trim())
           .filter((x) => x && !x.startsWith('#'));
     if (lines.length > 1500) throw Error('Лимит 1500 серверов');
-    lines = lines.flatMap(expandAuto);
+    lines = [].concat(...lines.map(expandAuto));
     if (lines.length > 1500) throw Error('Лимит 1500 серверов');
     const nodes = [],
       seen = new Set();
@@ -208,7 +209,7 @@ const Core = (() => {
         skipped++;
         error = e;
       }
-    if (!nodes.length) throw Error(error?.message || 'Нет доступных серверов');
+    if (!nodes.length) throw Error((error && error.message) || 'Нет доступных серверов');
     return { nodes, skipped };
   }
   function deviceNotice(name) {
@@ -266,16 +267,18 @@ const Core = (() => {
       if(!fm || typeof fm!=='object')throw Error('Проверьте параметры QUIC');
     }
     const options={}, udp=[];
-    const congestion=String(fm.quicParams?.congestion || q.congestion || '').toLowerCase();
+    const quic=fm.quicParams || {};
+    const mask = name => ((Array.isArray(fm.udp) && fm.udp.find(x=>x && x.type===name)) || {}).settings || {};
+    const congestion=String(quic.congestion || q.congestion || '').toLowerCase();
     if (congestion) {
       if(!['bbr','reno','brutal','force-brutal'].includes(congestion))throw Error('Неизвестная настройка QUIC');
       options.quicParams={congestion};
       for(const k of ['bbrProfile','brutalUp','brutalDown']){
-        const v=fm.quicParams?.[k];
+        const v=quic[k];
         if(typeof v==='string'||typeof v==='number')options.quicParams[k]=v;
       }
     }
-    const portList=q.mport || fm.udp?.find?.(x=>x.type==='udphop')?.settings?.remotePorts;
+    const portList=q.mport || mask('udphop').remotePorts;
     if(portList){
       const ranges=String(portList).split(',');
       if(ranges.length>100 || !ranges.every(part=>{
@@ -285,7 +288,7 @@ const Core = (() => {
       }))throw Error('Проверьте диапазон портов Hysteria 2');
       udp.push({type:'udphop',settings:{mode:'intervalRemote',remotePorts:ranges.join(',')}});
     }
-    const pass=q['obfs-password'] || fm.udp?.find?.(x=>x.type==='salamander')?.settings?.password;
+    const pass=q['obfs-password'] || mask('salamander').password;
     if(typeof pass==='string' && pass)udp.push({type:'salamander',settings:{password:pass}});
     if(udp.length)options.udp=udp;
     return options;

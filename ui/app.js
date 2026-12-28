@@ -1,7 +1,7 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const android = !!window.LumoNative,
-  win = window.chrome?.webview;
+  win = window.chrome && window.chrome.webview;
 const requests = new Map();
 let seq = 0,
   st = 'off',
@@ -38,12 +38,12 @@ let db = { groups: [], chosen: '', opts: { ...defaultOpts } },
   failedTests = new Set(),
   collapsed = new Set(),
   saving = Promise.resolve();
-const nodes = () => db.groups.flatMap((g) => g.nodes);
+const nodes = () => [].concat(...db.groups.map((g) => g.nodes));
 const current = () => nodes().find((p) => p.id === db.chosen);
 const currentGroup = () => db.groups.find(g => g.nodes.some(p => p.id === db.chosen));
 const realityMode = () => db.opts.smart === 'reality';
 const autoProfile = {name:'🇪🇺 Авто выбор 🚀', type:'vless', net:'tcp', security:'reality'};
-const hasReality = g => !!g?.nodes.some(Core.isReality);
+const hasReality = g => !!g && g.nodes.some(Core.isReality);
 function selectReality(g) {
   if (!g) return false;
   const first = g.nodes.find(Core.isReality);
@@ -74,7 +74,7 @@ function activateReality(g) {
 }
 const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 const esc = (s) =>
-  String(s ?? '').replace(
+  String(s == null ? '' : s).replace(
     /[<>"'&]/g,
     (c) => ({ '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '&': '&amp;' })[c],
   );
@@ -116,7 +116,7 @@ function fail(e) {
 }
 function receive(m) {
   if (typeof m.updateProgress === 'number') {
-    window.updateProgress?.(m.updateProgress);
+    if (window.updateProgress) window.updateProgress(m.updateProgress);
     return;
   }
   if (m.state) {
@@ -204,7 +204,7 @@ function proto(p) {
 function sub(p) {
   return esc(
     [proto(p), p.net === 'hysteria' ? '' : p.net, p.security === 'none' ? '' : p.security.toUpperCase(),
-      p === autoProfile || p.raw?.startsWith('{') ? 'JSON' : '']
+      p === autoProfile || (p.raw && p.raw.startsWith('{')) ? 'JSON' : '']
       .filter(Boolean)
       .join(' / ')
       .toUpperCase(),
@@ -223,7 +223,11 @@ function drawControl() {
   $('status').textContent = switching ? 'Смена сервера…' : selecting ? selecting.text : busy
     ? 'Подключение'
     : on
-      ? lastCheck === 'error'
+      ? lastCheck === 'route'
+        ? 'Проверьте туннель'
+        : lastCheck === 'dns'
+        ? 'DNS не отвечает'
+        : lastCheck === 'error'
         ? 'Нет ответа'
         : lastCheck === 'partial'
           ? 'Частичный доступ'
@@ -246,7 +250,7 @@ function drawControl() {
   $('pingLabel').textContent = pingJob ? 'Стоп' : checking ? 'Проверка' : on ? 'Связь' : 'Пинг';
   $('ping').disabled = !p || busy || (checking && !pingJob) || pending || !!selecting || !!window.installing;
   const realitySwitch = realityMode() || hasReality(group);
-  const canSwitch = on && !!group?.nodes.some(n => n !== p && (!realitySwitch || Core.isReality(n)));
+  const canSwitch = on && !!group && group.nodes.some(n => n !== p && (!realitySwitch || Core.isReality(n)));
   $('smart').lastElementChild.textContent = canSwitch ? 'Сменить' : 'Авто';
   $('smart').title = canSwitch ? 'Подобрать другой сервер' : 'Автоподбор в текущей группе';
   $('smart').setAttribute('aria-label', $('smart').title);
@@ -254,7 +258,7 @@ function drawControl() {
   $('smart').disabled = !p || !!window.installing || switching || (st !== 'off' && !canSwitch) || !!selecting || pending || (!on && checking);
   $('mode').value = db.opts.mode;
   $('mode').disabled = st !== 'off' || !!selecting;
-  $('power').classList.toggle('failed', on && ['error','partial','proxy'].includes(lastCheck));
+  $('power').classList.toggle('failed', on && ['error','partial','proxy','route','dns'].includes(lastCheck));
   tick();
 }
 function groupInfo(g) {
@@ -315,7 +319,7 @@ function drawList() {
         '<button data-act="refresh"' + (pending ? ' disabled' : '') + '>' +
         (pending ? 'Обновляем…' : 'Обновить подписку') + '</button></div>';
     if (!fold && showAuto) {
-      const delay = autoSelected && st === 'on' && lastCheck !== 'error' && pings[db.chosen];
+      const delay = autoSelected && st === 'on' && ['ok','partial'].includes(lastCheck) && pings[db.chosen];
       html += '<div class="row server ' + (autoSelected ? 'selected' : '') + '">' +
         '<button class="flex pick" data-act="reality" aria-pressed="' + autoSelected + '">' +
         flag(autoProfile) + '<span class="flex"><span class="ell"><b>' + label(autoProfile) +
@@ -471,7 +475,7 @@ function addMenu() {
       async () => {
         try {
           let s = await call('paste');
-          if (!s?.trim()) throw Error('Буфер обмена пуст');
+          if (!s || !s.trim()) throw Error('Буфер обмена пуст');
           await importText(s);
         } catch (e) {
           fail(e);
@@ -518,7 +522,7 @@ function inputForm(k, s = '') {
           ? 'Импортируется первый поддерживаемый прокси из каждой конфигурации. Правила и входящие порты задаёт Lumo.'
           : 'VLESS, VMess, Trojan, Shadowsocks, SOCKS5 и Hysteria 2. Каждый ключ с новой строки.') +
       '</p>',
-    () => importText($('raw').value, $('alias')?.value.trim(), url),
+    () => importText($('raw').value, $('alias') && $('alias').value.trim(), url),
     'Добавить',
   );
 }
@@ -710,7 +714,7 @@ function groupMenu(g) {
 }
 function repair() {
   if (!current()) {
-    db.chosen = nodes()[0]?.id || '';
+    db.chosen = (nodes()[0] || {}).id || '';
     db.opts.smart = false;
   }
   if (realityMode() && !selectReality(currentGroup())) db.opts.smart = false;
@@ -1003,15 +1007,22 @@ async function runCheck(auto) {
     const [a, b, owned] = await Promise.all([
       call('test', {port}).catch(() => -1),
       call('test', {port, value: 'secondary'}).catch(() => -1),
-      proxy ? call('proxyStatus', {port}).catch(() => false) : true,
+      android ? call('tunStatus').catch(()=>false) :
+        proxy ? call('proxyStatus', {port}).catch(() => false) : true,
     ]);
     if (serial !== checkSerial || st !== 'on' || since !== start) return;
     const times = [a,b].filter(t => t > 0);
-    lastCheck = !owned ? 'proxy' : times.length === 2 ? 'ok' : times.length ? 'partial' : 'error';
-    if (times.length) failedTests.delete(db.chosen);
-    else if (!reserveNode) failedTests.add(db.chosen);
+    const brokenRoute = (android && !owned) || (!times.length && [a,b].includes(-2));
+    const dnsError = !times.length && [a,b].includes(-3);
+    lastCheck = brokenRoute ? 'route' : dnsError ? 'dns' : !owned ? 'proxy' :
+      times.length === 2 ? 'ok' : times.length ? 'partial' : 'error';
+    if (times.length && owned) failedTests.delete(db.chosen);
+    else if (!reserveNode && lastCheck === 'error') failedTests.add(db.chosen);
     drawList();
-    const txt = !owned ? 'Системный прокси изменён. Проверьте другой VPN и переподключитесь.'
+    const txt = brokenRoute ? (android ? 'Интерфейс VPN недоступен. Переподключитесь.' :
+        'Трафик не идёт через адаптер Lumo. Проверьте маршруты и другие VPN.')
+      : dnsError ? 'Не удалось получить адреса сайтов. Проверьте DNS, настройки VPN и сеть.'
+      : !owned ? 'Системный прокси изменён. Проверьте другой VPN и переподключитесь.'
       : times.length === 0 ? 'Оба теста без ответа. Проверьте сеть или выберите другой сервер.'
       : (times.length === 1 ? 'Ответил один из двух адресов' : 'Оба адреса доступны') +
         ' · ' + times.join(' / ') + ' мс';
@@ -1106,7 +1117,7 @@ async function toggle(skipId) {
       mode: android ? 'tun' : db.opts.mode,
       port: db.opts.port,
       system: db.opts.system,
-      reserveId: reserveNode?.id || '',
+      reserveId: reserveNode ? reserveNode.id : '',
       dns: db.opts.dns,
       excluded: db.opts.excluded,
     });
@@ -1120,8 +1131,9 @@ async function toggle(skipId) {
 $('items').onclick = (e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  const g = db.groups.find((g) => g.id === b.closest('[data-g]')?.dataset.g);
-  const p = g?.nodes.find((p) => p.id === b.closest('[data-p]')?.dataset.p);
+  const groupEl=b.closest('[data-g]'), nodeEl=b.closest('[data-p]');
+  const g = groupEl && db.groups.find((g) => g.id === groupEl.dataset.g);
+  const p = g && nodeEl && g.nodes.find((p) => p.id === nodeEl.dataset.p);
   switch (b.dataset.act) {
     case 'clear':
       resetSearch();
@@ -1395,16 +1407,20 @@ function eventsDialog() {
 }
 function aboutDialog() {
   dialog(
-    'Lumo 1.5.1',
+    'Lumo 1.5.2',
     '<p>Клиент Xray 26.12.22 для ' +
       (android ? 'Android' : 'Windows x64') +
       '. Для подписок Lumo передаёт провайдеру модель, ОС и отдельный HWID для его домена. Исходный системный идентификатор остаётся на устройстве' +
-      '. Серверы и подписки добавляет пользователь.</p><p>Пинг проверяет HTTPS через каждый профиль, включая Hysteria 2. Для проверки обновлений Lumo обращается к GitHub. При подключении Lumo проверяет HTTPS через прокси на www.gstatic.com и cp.cloudflare.com. Проверка повторяется каждые 45 секунд, пока окно открыто. Её можно отключить в параметрах подключения. Тест не проверяет трафик других приложений.</p><p>Профили хранятся на устройстве. Не передавайте ключи или QR-коды посторонним.</p><p>Компоненты Xray-core, AndroidLibXrayLite, WebView2, Lucide, flag-icons, ZXing, jsQR, QR Code Generator. Тексты лицензий входят в комплект.</p>',
+      '. Серверы и подписки добавляет пользователь.</p><p>Пинг проверяет HTTPS через каждый профиль, включая Hysteria 2. Для проверки обновлений Lumo обращается к GitHub. Lumo проверяет доступ к www.gstatic.com и cp.cloudflare.com по HTTPS. В режиме TUN на Windows запросы идут через адаптер Lumo, в остальных режимах через локальный прокси. На Android дополнительно проверяется состояние VPN и ядра. Проверка повторяется каждые 45 секунд, пока окно открыто. Её можно отключить в параметрах подключения. Тест не проверяет трафик других приложений.</p><p>Профили хранятся на устройстве. Не передавайте ключи или QR-коды посторонним.</p><p>Компоненты Xray-core, AndroidLibXrayLite, WebView2, Lucide, flag-icons, ZXing, jsQR, QR Code Generator. Тексты лицензий входят в комплект.</p>',
   );
 }
 
 function quota(s) {
-  const x = Object.fromEntries(s.split(';').map((k) => k.trim().split('=')));
+  const x = Object.create(null);
+  for (const item of s.split(';')) {
+    const [key,value] = item.trim().split('=');
+    x[key] = value;
+  }
   const used = (Number(x.upload) || 0) + (Number(x.download) || 0),
     total = Number(x.total);
   const bar =

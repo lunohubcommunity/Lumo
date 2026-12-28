@@ -113,6 +113,8 @@ public final class MainActivity extends Activity {
       });break;
      case "cancelProbes":
       probeEpoch.incrementAndGet();reply(r,true,null);break;
+     case "tunStatus":
+      pool.execute(()->reply(r,Tunnel.isReady(),null));break;
      case "probe":
       int epoch=probeEpoch.get();
       pool.execute(()->{
@@ -198,13 +200,13 @@ public final class MainActivity extends Activity {
      if(Build.VERSION.SDK_INT>=33){PersistableBundle flags=new PersistableBundle();flags.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);clip.getDescription().setExtras(flags);}
      cb.setPrimaryClip(clip);reply(r,true,null);return;
     case "start":
-     if(consent!=null)throw new IllegalStateException();
+     if(consent!=null||!"off".equals(Tunnel.state))throw new IllegalStateException();
      Intent i=VpnService.prepare(this);
      if(i!=null){consent=r;startActivityForResult(i,REQUEST_VPN);}
      else launch(r);
      return;
     case "stop":
-     stopService(new Intent(this,Tunnel.class));reply(r,true,null);return;
+     Tunnel.disconnect();reply(r,true,null);return;
     default:throw new IllegalArgumentException();
    }
   }catch(Exception e){consent=null;reply(r,null,"Не удалось выполнить действие. Проверьте разрешения.");}
@@ -214,9 +216,14 @@ public final class MainActivity extends Activity {
    Tunnel.errorMessage=null;Tunnel.state="busy";Tunnel.reserveId=r.optString("reserveId","");
    Intent i=new Intent(this,Tunnel.class).putExtra("config",r.getString("value")).putExtra("dns",r.getString("dns")).putExtra("excluded",r.optString("excluded",""));
    startForegroundService(i);reply(r,true,null);
+  }catch(Exception e){
+   Tunnel.state="off";Tunnel.reserveId="";Tunnel.since=0;
+   send(Tunnel.status(null));reply(r,null,"Не удалось запустить VPN");return;
+  }
+  try{
    if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
     requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},23);
-  }catch(Exception e){Tunnel.state="off";Tunnel.reserveId="";reply(r,null,"Не удалось запустить VPN");}
+  }catch(Exception ignored){ /* Notification permission does not determine VPN state. */ }
  }
  @Override public void onRequestPermissionsResult(int code,String[] names,int[] results){
   super.onRequestPermissionsResult(code,names,results);
@@ -273,7 +280,7 @@ public final class MainActivity extends Activity {
    HttpURLConnection c=(HttpURLConnection)url.openConnection(proxy);
    try{
     c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-    c.setRequestProperty("User-Agent","Lumo/1.5.1 (Android; Xray)");
+    c.setRequestProperty("User-Agent","Lumo/1.5.2 (Android; Xray)");
     if(!check&&origin.equalsIgnoreCase(url.getAuthority()))subscriptionHeaders(c);
     c.setConnectTimeout(check?6000:15000);c.setReadTimeout(check?6000:15000);
     int status=c.getResponseCode();

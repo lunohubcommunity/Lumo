@@ -29,7 +29,7 @@ async function selectServer(pool, io) {
       io.progress('Пинг · ' + ++done + ' из ' + endpoints.length);
     }
   };
-  const ranking = Promise.allSettled(Array.from({length:Math.min(8, endpoints.length)},worker));
+  const ranking = Promise.all(Array.from({length:Math.min(8, endpoints.length)},()=>worker().catch(()=>{})));
   let ended = false;
   ranking.then(() => { ended = true; });
   while (!ended && !io.cancelled() && Date.now()-start < 3600 &&
@@ -44,7 +44,8 @@ async function selectServer(pool, io) {
   const ranked = rows.map(x=>x.peers[0]);
   ranked.splice(2,0,...udp.slice(0,1));
   ranked.splice(4,0,...udp.slice(1,2));
-  ranked.push(...rows.flatMap(x=>x.peers.slice(1)), ...udp.slice(2));
+  for (const row of rows) ranked.push(...row.peers.slice(1));
+  ranked.push(...udp.slice(2));
   const preferred = ranked.findIndex(p => p.id === io.preferred);
   if (preferred > 0) ranked.unshift(...ranked.splice(preferred,1));
   if (!ranked.length)
@@ -81,7 +82,7 @@ async function verifyCandidates(attempts, io) {
       } else io.failed(candidate);
     }
   };
-  const workers = Promise.allSettled(Array.from({length:Math.min(3, attempts.length)},worker));
+  const workers = Promise.all(Array.from({length:Math.min(3, attempts.length)},()=>worker().catch(()=>{})));
   let ended = false;
   workers.then(()=>{ended=true;});
   try {
@@ -98,6 +99,6 @@ async function verifyCandidates(attempts, io) {
   const primary = good[0];
   const other = good.find(x=>x.candidate.host !== primary.candidate.host) ||
     good.find(x=>x.candidate.port !== primary.candidate.port);
-  return {...primary,reserve:io.reserve ? other?.candidate : undefined};
+  return {...primary,reserve:io.reserve && other ? other.candidate : undefined};
 }
 if (typeof module !== 'undefined') module.exports = selectServer;

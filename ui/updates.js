@@ -15,7 +15,7 @@
   async function checkVersion(manual=false){
     if (busy || (!manual && (document.hidden || Date.now()<nextCheck))) return;
     busy=true;
-    if (!release) paint('Lumo 1.5.1','Проверяем обновления…','Проверка',false);
+    if (!release) paint('Lumo 1.5.2','Проверяем обновления…','Проверка',false);
     try{
       const info=await call('checkUpdate');
       nextCheck=Date.now()+6*3600000;
@@ -28,12 +28,12 @@
           notify('Вышла Lumo '+info.version+' · нажмите «Обновить» под кнопкой подключения');
         }
       }else{
-        paint('Lumo 1.5.1','Установлена последняя версия','Проверить');
+        paint('Lumo 1.5.2','Установлена последняя версия','Проверить');
         if(manual)notify('Обновлений пока нет');
       }
     }catch(e){
       nextCheck=Date.now()+1800000;
-      if(release)ready();else paint('Lumo 1.5.1','Проверка не удалась','Повторить');
+      if(release)ready();else paint('Lumo 1.5.2','Проверка не удалась','Повторить');
       if(manual)fail(e);
     }finally{busy=false;}
   }
@@ -52,7 +52,7 @@
       '<p>Размер загрузки — '+(release.size/1048576).toFixed(1).replace('.',',')+' МБ. Подписки и настройки сохранятся.</p><p>'+
       (android?'Android попросит подтвердить установку. При первом обновлении может понадобиться разрешение на установку из Lumo.':
       'После проверки файла приложение закроется и снова откроется после установки.')+'</p>',async()=>{
-        if(busy||checking||pending||switching||selecting||st!=='off'||version!==release?.version)throw Error('Закройте это окно и повторите попытку');
+        if(busy||checking||pending||switching||selecting||st!=='off'||!release||version!==release.version)throw Error('Закройте это окно и повторите попытку');
         hide();
         busy=window.installing=true;
         drawControl();

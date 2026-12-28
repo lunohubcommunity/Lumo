@@ -4,6 +4,8 @@ using System.Drawing;
 using System.Text;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.NetworkInformation;
+using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Security.Cryptography;
@@ -32,6 +34,55 @@ class Lumo:Form {
  readonly WebView2 web=new WebView2();
  readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=24000000};
  Process proc;
+ bool tunActive;
+ [DllImport("iphlpapi.dll")] static extern uint GetBestInterface(uint addr,out uint index);
+ static readonly IPAddress TunnelAddress=IPAddress.Parse("172.28.77.1");
+ static int TunIndex(){
+  foreach(var nic in NetworkInterface.GetAllNetworkInterfaces()){
+   if(nic.Name!="Lumo"||nic.OperationalStatus!=OperationalStatus.Up)continue;
+   var props=nic.GetIPProperties();
+   foreach(var a in props.UnicastAddresses)
+    if(a.Address.Equals(TunnelAddress))return props.GetIPv4Properties().Index;
+  }
+  return -1;
+ }
+ static bool ThroughTun(IPAddress address,int index){
+  uint best;
+  return index>0&&address.AddressFamily==AddressFamily.InterNetwork&&
+    GetBestInterface(BitConverter.ToUInt32(address.GetAddressBytes(),0),out best)==0&&best==(uint)index;
+ }
+ // Verify the OS route and use the actual tunnel address. No proxy or direct fallback.
+ static int TunCheck(bool secondary){
+  int index=TunIndex();
+  if(index<0)return -2;
+  string host=secondary?"cp.cloudflare.com":"www.gstatic.com";
+  var sw=Stopwatch.StartNew();
+  IPAddress[] addresses;
+  try{
+   var lookup=Dns.GetHostAddressesAsync(host);
+   if(!lookup.Wait(4500))return -3;
+   addresses=lookup.Result;
+  }catch{return -3;}
+  var dest=Array.Find(addresses,ip=>ThroughTun(ip,index));
+  if(dest==null)return -2;
+  try{
+   using(var client=new TcpClient(new IPEndPoint(TunnelAddress,0))){
+    client.ReceiveTimeout=client.SendTimeout=4500;
+    if(!client.ConnectAsync(dest,443).Wait(5000))return -1;
+    using(var tls=new SslStream(client.GetStream(),false)){
+     tls.ReadTimeout=tls.WriteTimeout=4500;
+     if(!tls.AuthenticateAsClientAsync(host,null,System.Security.Authentication.SslProtocols.Tls12,false).Wait(4500))return -1;
+     var data=Encoding.ASCII.GetBytes("GET /generate_204 HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n");
+     tls.Write(data,0,data.Length);
+     using(var reader=new StreamReader(tls,Encoding.ASCII)){
+      var status=reader.ReadLine();
+      return status!=null&&(status.StartsWith("HTTP/1.1 204 ")||status.StartsWith("HTTP/1.0 204 "))?
+       Math.Max(1,(int)sw.ElapsedMilliseconds):-1;
+     }
+    }
+   }
+  }catch{return -1;}
+ }
  readonly string updateDir=Path.Combine(Data,"Updates");
  Updates available;
  bool updateBusy;
@@ -55,7 +106,7 @@ class Lumo:Form {
   }
  }
  Lumo(){
-  Text="Lumo 1.5.1";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="Lumo 1.5.2";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(20,22,27);
   StartPosition=FormStartPosition.CenterScreen;
   double ratio;
@@ -132,7 +183,7 @@ class Lumo:Form {
  }
  void Stop(){
   CancelProbes();
-  var p=proc;proc=null;since=0;connecting=false;
+  var p=proc;proc=null;since=0;connecting=false;tunActive=false;
   try{Restore();}catch{if(!closing)MessageBox.Show("Проверьте системные настройки прокси Windows. Восстановление не удалось.","Lumo");}
   if(p!=null){
    try{p.StandardInput.Close();if(!p.WaitForExit(5500))p.Kill();}catch{}
@@ -166,6 +217,13 @@ class Lumo:Form {
     try{using(var t=new TcpClient()){await t.ConnectAsync(IPAddress.Loopback,r.port);ready=true;}break;}catch(SocketException){}
    }
    if(!ready||p!=proc||p.HasExited)throw new Exception("Xray не запустился. Проверьте ключ, порт и права для TUN.");
+   if(r.mode=="tun"){
+    for(int i=0;i<40 && p==proc && !p.HasExited;i++){
+     if(TunIndex()>0){tunActive=true;break;}
+     await Task.Delay(125);
+    }
+    if(!tunActive)throw new Exception("Не удалось открыть адаптер Lumo. Проверьте Wintun и другие VPN.");
+   }
    if(r.mode=="proxy"&&r.system)Apply(r.port);
    since=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();connecting=false;Send(State());
   }catch{if(proc==p)Stop();throw;}
@@ -248,7 +306,7 @@ class Lumo:Form {
    for(int i=0;i<5;i++){
     var req=(HttpWebRequest)WebRequest.Create(u);
     req.AllowAutoRedirect=false;req.Timeout=check?7000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
-    req.UserAgent="Lumo/1.5.1 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    req.UserAgent="Lumo/1.5.2 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
     if(r.mode=="probe")req.Timeout=req.ReadWriteTimeout=4000;
     if(!check&&u.GetLeftPart(UriPartial.Authority)==origin)SubscriptionHeaders(req);
     req.Proxy=check?new WebProxy("http://127.0.0.1:"+r.port,false):null;
@@ -316,7 +374,10 @@ class Lumo:Form {
     case "paste":result=Clipboard.GetText();break;
     case "copy":Clipboard.SetText(r.value);break;
     case "fetch":result=await Task.Run(()=>Fetch(r,false));break;
-    case "test":result=await Task.Run(()=>Fetch(r,true));break;
+    case "test":
+     if(tunActive)result=await Task.Run(()=>TunCheck(r.value=="secondary"));
+     else result=await Task.Run(()=>Fetch(r,true));
+     break;
     case "proxyStatus":
      using(var k=Registry.CurrentUser.OpenSubKey(Key)){
       var server="127.0.0.1:"+r.port;

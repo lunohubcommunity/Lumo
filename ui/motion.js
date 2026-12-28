@@ -26,7 +26,8 @@ function tick() {
       if (before && before.textContent === ch) return;
       const next = document.createElement('span');
       next.textContent = ch;
-      place.replaceChildren(next);
+      place.textContent='';
+      place.appendChild(next);
       if (active && before && db.opts.motion && !reduced.matches && next.animate) {
         place.prepend(before);
         const opt = { duration: 390, easing: 'cubic-bezier(.2,.72,.2,1)' };
@@ -230,7 +231,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (motion) request();
   }
-  new ResizeObserver(resize).observe(canvas);
+  if(window.ResizeObserver)new ResizeObserver(resize).observe(canvas);
+  else window.addEventListener('resize',resize);
   new MutationObserver(() => {
     lastPaint = -1;
     request();
@@ -240,6 +242,7 @@ document.addEventListener('DOMContentLoaded', () => {
     tick();
     request();
   });
-  reduced.addEventListener?.('change', resize);
+  if(reduced.addEventListener)reduced.addEventListener('change', resize);
+  else reduced.addListener(resize);
   resize();
 });
