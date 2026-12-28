@@ -1,127 +1,103 @@
 'use strict';
-// TCP is only a shortlist. Confirm that the server actually carries HTTPS.
+// A port check orders candidates. Only a successful HTTPS probe can select one.
 async function selectServer(pool, io) {
   if (io.eligible) {
     pool = pool.filter(io.eligible);
     if (!pool.length) throw Error('Нет подходящих серверов VLESS / TCP / REALITY. Обновите подписку или выберите сервер вручную.');
   }
-  const tcp = new Map(),
-    udp = [];
+  const tcp = new Map(), udp = [];
   for (const p of pool) {
     if (p.type === 'hysteria' || p.net === 'kcp') {
       udp.push(p);
       continue;
     }
     const key = p.host + ':' + p.port;
-    if (!tcp.has(key)) tcp.set(key, []);
-    tcp.get(key).push(p);
+    if (!tcp.has(key)) tcp.set(key, {peers:[], delay:Infinity});
+    tcp.get(key).peers.push(p);
   }
-  const endpoints = [...tcp.values()],
-    ready = [];
-  let next = 0,
-    done = 0;
-  const deadline = Date.now() + 3600;
-  let closed = false;
-  const stopped = () => closed || io.cancelled();
+  const endpoints = [...tcp.values()];
+  let next = 0, done = 0, ready = 0, closed = false;
+  const start = Date.now();
   const worker = async () => {
-    while (!stopped() && next < endpoints.length && Date.now() < deadline) {
-      const peers = endpoints[next++];
-      let delay;
-      try {
-        delay = await io.ping(peers[0]);
-      } catch {
-        delay = -1;
-      }
-      if (stopped()) return;
-      if (delay > 0) ready.push({ peers, delay });
+    while (!closed && !io.cancelled() && next < endpoints.length && Date.now() - start < 3600) {
+      const row = endpoints[next++];
+      let ms;
+      try { ms = await io.ping(row.peers[0]); } catch { ms = -1; }
+      if (closed || io.cancelled()) return;
+      row.delay = ms > 0 ? ms : -1;
+      if (ms > 0) ready++;
       io.progress('Пинг · ' + ++done + ' из ' + endpoints.length);
     }
   };
-  const all = Promise.all(Array.from({ length: Math.min(8, endpoints.length) }, worker));
-  {
-    let ended = false;
-    all.then(() => {
-      ended = true;
-    });
-    const until = Date.now() + 750;
-    while (
-      !ended &&
-      !io.cancelled() &&
-      Date.now() < deadline &&
-      (Date.now() < until || (ready.length < 2 && !udp.length))
-    ) {
-      await new Promise((r) => setTimeout(r, 60));
-    }
-    closed = true;
+  const ranking = Promise.allSettled(Array.from({length:Math.min(8, endpoints.length)},worker));
+  let ended = false;
+  ranking.then(() => { ended = true; });
+  while (!ended && !io.cancelled() && Date.now()-start < 3600 &&
+         (Date.now()-start < 600 || (ready < 2 && !udp.length))) {
+    await new Promise(r=>setTimeout(r,40));
   }
+  closed = true;
   if (io.cancelled()) return;
-  ready.sort((a, b) => a.delay - b.delay);
-  const ranked = ready.map((x) => x.peers[0]);
-  // UDP profiles cannot be ranked via TCP. Reserve a place for a real connection test.
-  ranked.splice(2, 0, ...udp.slice(0, 1));
-  ranked.splice(4, 0, ...udp.slice(1, 2));
-  ranked.push(...ready.flatMap((x) => x.peers.slice(1)), ...udp.slice(2));
-  const preferred = pool.find((p) => p.id === io.preferred);
-  if (preferred && ranked.includes(preferred)) {
-    ranked.splice(ranked.indexOf(preferred), 1);
-    ranked.unshift(preferred);
-  }
-  const attempts = ranked.slice(0, 6);
-  if (!attempts.length)
+  // Slow and untested endpoints stay in the queue. Multiple keys on the same
+  // port need separate probes because a TCP connection says nothing about auth.
+  const rows = endpoints.filter(x=>x.delay > 0).sort((a,b)=>a.delay-b.delay);
+  const ranked = rows.map(x=>x.peers[0]);
+  ranked.splice(2,0,...udp.slice(0,1));
+  ranked.splice(4,0,...udp.slice(1,2));
+  ranked.push(...rows.flatMap(x=>x.peers.slice(1)), ...udp.slice(2));
+  const preferred = ranked.findIndex(p => p.id === io.preferred);
+  if (preferred > 0) ranked.unshift(...ranked.splice(preferred,1));
+  if (!ranked.length)
     throw Error('Нет ответа от серверов группы. Проверьте сеть и обновите подписку.');
-  return verifyCandidates(attempts, io);
+  return verifyCandidates(ranked, io);
 }
+
 async function verifyCandidates(attempts, io) {
   const good = [];
-  let index = 0,
-    finished = 0,
-    active = true;
-  const started = Date.now();
-  let deadline = started + 14500;
+  let index = 0, finished = 0, active = true;
+  const start = Date.now();
+  let deadline = start + 18000;
+  const need = io.reserve ? 2 : 1;
+  const enough = () => good.length >= need &&
+    (!io.reserve || good.some(x=>x.candidate.host !== good[0].candidate.host));
+  const running = () => active && !io.cancelled() && Date.now() < deadline;
   const worker = async () => {
-    while (
-      active &&
-      !io.cancelled() &&
-      index < attempts.length &&
-      good.length < (io.reserve ? 2 : 1)
-    ) {
+    while (running() && index < attempts.length && !enough()) {
       const candidate = attempts[index++];
       io.progress('Проверка · ' + index + ' из ' + attempts.length);
-      let ms;
-      try {
-        ms = await io.probe(candidate);
-      } catch {
-        ms = -1;
+      let ms, secondary = false;
+      try { ms = await io.probe(candidate, false); } catch { ms = -1; }
+      if (running() && !(ms > 0) && io.retrySecondary && !enough()) {
+        secondary = true;
+        try { ms = await io.probe(candidate, true); } catch { ms = -1; }
       }
-      if (!active || io.cancelled()) return;
+      if (!running()) return;
       finished++;
-      if (ms > 0) {
-        io.result(candidate, ms);
-        good.push({ candidate, ms });
-        deadline = Math.min(deadline, Date.now() + (io.reserve ? 1700 : 450));
+      if (Number.isFinite(ms) && ms > 0) {
+        io.result(candidate,ms);
+        good.push({candidate,ms,secondary});
+        // Give in-flight probes a short chance to return a faster or independent peer.
+        deadline = Math.min(deadline, Date.now() + (enough() ? 320 : 1900));
       } else io.failed(candidate);
     }
   };
-  // A slow result may arrive after the deadline. Workers check active before publishing it.
-  const workers = Promise.allSettled(Array.from({ length: Math.min(3, attempts.length) }, worker));
+  const workers = Promise.allSettled(Array.from({length:Math.min(3, attempts.length)},worker));
+  let ended = false;
+  workers.then(()=>{ended=true;});
   try {
-    while (!io.cancelled() && finished < attempts.length && Date.now() < deadline) {
-      if (good.length >= (io.reserve ? 2 : 1) && Date.now() - started >= 250) break;
-      await new Promise((r) => setTimeout(r, 60));
-    }
+    while (running() && !ended && finished < attempts.length)
+      await new Promise(r=>setTimeout(r,40));
   } finally {
     active = false;
     await io.cleanup();
-    if (finished === attempts.length) await workers;
   }
   if (io.cancelled()) return;
   if (!good.length)
-    throw Error(
-      'Ни один из проверенных серверов не ответил через HTTPS. Проверьте сеть или выберите сервер вручную.',
-    );
-  good.sort((a, b) => a.ms - b.ms);
+    throw Error('Ни один из проверенных серверов не ответил через HTTPS. Проверьте сеть или выберите сервер вручную.');
+  good.sort((a,b)=>a.ms-b.ms);
   const primary = good[0];
-  const other = good.find((x) => x.candidate.host !== primary.candidate.host) || good[1];
-  return { ...primary, reserve: io.reserve ? other?.candidate : undefined };
+  const other = good.find(x=>x.candidate.host !== primary.candidate.host) ||
+    good.find(x=>x.candidate.port !== primary.candidate.port);
+  return {...primary,reserve:io.reserve ? other?.candidate : undefined};
 }
 if (typeof module !== 'undefined') module.exports = selectServer;

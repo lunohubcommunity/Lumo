@@ -15,6 +15,8 @@ async function run() {
   const other = [manual, Core.parse(uri + 'grpc'), Core.parse(uri.replace('reality','tls') + 'tcp'),
     Core.parse('hy2://demo@other.example.org:443')];
   assert(Core.autoName(manual.name));
+  assert(Core.autoName('Автоподбор'));
+  assert(Core.autoName('Auto_Select'));
   assert(!other.some(Core.isReality));
   const json = {
     remarks: 'Авто выбор 🚀',
@@ -28,6 +30,10 @@ async function run() {
   assert.equal(peers.length, 2);
   assert(peers.every(Core.isReality));
   assert.equal(peers[1].key,uuid);
+  const upper = JSON.parse(JSON.stringify(json));
+  upper.outbounds[2].streamSettings.network='RAW';
+  upper.outbounds[2].streamSettings.security='REALITY';
+  assert.equal(Core.list(JSON.stringify(upper)).nodes.filter(Core.isReality).length,2);
   const pool = [...other,...peers].map((p,id)=>({...p,id}));
   const seen = [];
   const io = { eligible:Core.isReality, preferred:0, reserve:true,

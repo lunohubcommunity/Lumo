@@ -38,6 +38,34 @@ async function run() {
     /вручную/,
   );
   assert.equal(probes, 6);
+  const many = Array.from({length:10}, (_,i)=>({...nodes[0],id:i+1,host:'p'+i+'.example'}));
+  const late = await selectServer(many, {...io,probe:async p=>p.id===9?200:-1});
+  assert.equal(late.candidate.id,9);
+  const slowPort = await selectServer(nodes.slice(0,3), {
+    ...io,
+    ping: p=>p.id===3?new Promise(r=>setTimeout(()=>r(1100),1100)):Promise.resolve(25),
+    probe: async p=>p.id===3?300:-1,
+  });
+  assert.equal(slowPort.candidate.id,3);
+  const cloud = await selectServer(nodes.slice(0,2), {
+    ...io,reserve:true,retrySecondary:true,
+    probe:async(p,secondary)=>secondary?p.id*10:-1,
+  });
+  assert(cloud.secondary && cloud.candidate.id===1 && cloud.reserve.id===2);
+  const same = await selectServer(nodes.slice(0,2).map(p=>({...p,host:'same.example'})), {
+    ...io,reserve:true,probe:async p=>p.id*10,
+  });
+  assert.equal(same.reserve,undefined);
+  let releaseProbe, stale = 0;
+  const hanging = new Promise(resolve=>{releaseProbe=resolve;});
+  const winner = await selectServer(nodes.slice(0,2),{
+    ...io,probe:async p=>p.id===2?hanging:55,
+    result:p=>{if(p.id===2)stale++;},
+  });
+  assert.equal(winner.candidate.id,1);
+  releaseProbe(1);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(stale,0);
   const quick = await selectServer(nodes, { ...io, probe: async (p) => (p.id === 1 ? 2900 : 180) });
   assert.equal(quick.candidate.id, 2);
   const udp = await selectServer([{ ...nodes[1], type: 'hysteria' }], {
@@ -99,6 +127,8 @@ async function run() {
   assert.equal(multi.routing.rules[0].balancerTag, 'resilient');
   assert.equal(multi.routing.rules.at(-1).balancerTag, 'resilient');
   assert.equal(multi.routing.balancers[0].fallbackTag, 'reserve');
+  assert.equal(core.config(profile, {secondaryProbe:true,backupProfile:core.parse('socks://localhost:1025')})
+    .observatory.probeURL, 'https://cp.cloudflare.com/generate_204');
   assert.equal(multi.outbounds.find((out) => out.tag === 'reserve').settings.port, 1025);
   assert(!core.config(profile, { reserve: true }).observatory);
   console.log('Auto selection, fallback, delayed server, UDP, cancellation and DNS tests passed');

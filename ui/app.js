@@ -45,6 +45,7 @@ const realityMode = () => db.opts.smart === 'reality';
 const autoProfile = {name:'🇪🇺 Авто выбор 🚀', type:'vless', net:'tcp', security:'reality'};
 const hasReality = g => !!g?.nodes.some(Core.isReality);
 function selectReality(g) {
+  if (!g) return false;
   const first = g.nodes.find(Core.isReality);
   if (!first) return false;
   if (!g.nodes.some(p => p.id === db.chosen && Core.isReality(p))) db.chosen = first.id;
@@ -250,7 +251,7 @@ function drawControl() {
   $('smart').title = canSwitch ? 'Подобрать другой сервер' : 'Автоподбор в текущей группе';
   $('smart').setAttribute('aria-label', $('smart').title);
   $('smart').setAttribute('aria-pressed', String(!canSwitch && !!db.opts.smart));
-  $('smart').disabled = switching || (st !== 'off' && !canSwitch) || !!selecting || pending || (!on && checking);
+  $('smart').disabled = !p || !!window.installing || switching || (st !== 'off' && !canSwitch) || !!selecting || pending || (!on && checking);
   $('mode').value = db.opts.mode;
   $('mode').disabled = st !== 'off' || !!selecting;
   $('power').classList.toggle('failed', on && ['error','partial','proxy'].includes(lastCheck));
@@ -314,7 +315,7 @@ function drawList() {
         '<button data-act="refresh"' + (pending ? ' disabled' : '') + '>' +
         (pending ? 'Обновляем…' : 'Обновить подписку') + '</button></div>';
     if (!fold && showAuto) {
-      const delay = autoSelected && st === 'on' && pings[db.chosen];
+      const delay = autoSelected && st === 'on' && lastCheck !== 'error' && pings[db.chosen];
       html += '<div class="row server ' + (autoSelected ? 'selected' : '') + '">' +
         '<button class="flex pick" data-act="reality" aria-pressed="' + autoSelected + '">' +
         flag(autoProfile) + '<span class="flex"><span class="ell"><b>' + label(autoProfile) +
@@ -456,6 +457,7 @@ function confirmDel(t, f) {
   );
 }
 function ensureIdle() {
+  if (checking || window.installing) throw Error('Дождитесь окончания проверки или обновления');
   if (selecting || switching) throw Error('Дождитесь окончания автоподбора');
   if (pending) throw Error('Дождитесь обновления подписок');
   if (st !== 'off') throw Error('Сначала отключите соединение');
@@ -604,7 +606,7 @@ function resetSearch() {
   drawList();
 }
 async function refresh(groups) {
-  if (pending || selecting || switching) return false;
+  if (pending || selecting || switching || checking || window.installing) return false;
   if (st !== 'off' && groups.some((g) => g.nodes.includes(current()))) {
     notify('Отключитесь для обновления активной подписки');
     return false;
@@ -633,6 +635,8 @@ async function refresh(groups) {
             } catch {}
           db.groups.push(g);
         }
+        if (realityMode() && currentGroup() === g && hasReality(g) && !fresh.some(Core.isReality))
+          throw Error('В обновлении нет серверов VLESS TCP REALITY. Сохранён предыдущий список. Для замены отключите «Авто».');
         g.nodes = fresh;
         delete g.deviceMessage;
         g.time = Date.now();
@@ -707,9 +711,9 @@ function groupMenu(g) {
 function repair() {
   if (!current()) {
     db.chosen = nodes()[0]?.id || '';
-    if (!db.chosen) db.opts.smart = false;
-    else if (db.opts.smart) selectReality(currentGroup());
+    db.opts.smart = false;
   }
+  if (realityMode() && !selectReality(currentGroup())) db.opts.smart = false;
 }
 function rename(p) {
   form('Переименовать', field('newname', 'Название', p.name), () => {
@@ -776,6 +780,8 @@ function nodeMenu(g, p) {
             if (a.nodes.length !== 1) throw Error('Нужен один сервер');
             g.nodes[g.nodes.indexOf(p)] = { ...a.nodes[0], id: p.id, star: p.star };
             delete pings[p.id];
+            failedTests.delete(p.id);
+            repair();
             hide();
             change();
           }),
@@ -789,7 +795,7 @@ function nodeMenu(g, p) {
         },
       ],
       ['copy', 'Копировать ключ', () => copy(p.raw)],
-      ['file-text', 'Копировать JSON', () => copy(JSON.stringify(Core.config(p, db.opts), null, 2))],
+      ['file-text', 'Копировать JSON', () => copy(JSON.stringify(Core.config(p, {...db.opts,smart:false}), null, 2))],
       ['qr-code', 'Показать QR-код', () => showQR(p.raw)],
       [
         'trash-2',
@@ -797,7 +803,9 @@ function nodeMenu(g, p) {
         () =>
           confirmDel('Удалить «' + p.name + '»?', () => {
             ensureIdle();
+            const selected = current() === p;
             g.nodes = g.nodes.filter((x) => x !== p);
+            if (selected && g.nodes.length) db.chosen = g.nodes[0].id;
             if (!g.nodes.length) db.groups = db.groups.filter((x) => x !== g);
             repair();
           }),
@@ -808,7 +816,7 @@ function nodeMenu(g, p) {
 }
 
 function autoUpdate() {
-  if (!db.opts.auto || pending || selecting || st !== 'off' || document.hidden) return;
+  if (!db.opts.auto || pending || selecting || checking || switching || window.installing || st !== 'off' || document.hidden) return;
   const gs = db.groups.filter(
     (g) => g.url && Date.now() - g.time >= 43200000 && (!g.tried || Date.now() - g.tried > 3600000),
   );
@@ -925,12 +933,13 @@ function settings() {
     ['info', 'О приложении', () => aboutDialog()],
   ]);
 }
-function probeServer(node, smart = false) {
-  return call('probe', {value:JSON.stringify(Core.config(node,{port:db.opts.port,smart})),port:db.opts.port});
+function probeServer(node, smart = false, secondary = false) {
+  return call('probe', {value:JSON.stringify(Core.config(node,{port:db.opts.port,smart})),port:db.opts.port,secondary});
 }
 async function ping(ps) {
   if (selecting || st !== 'off' || checking || pending || !ps.length || window.installing) return false;
   const job = pingJob = {cancel:false};
+  const stopped = new Promise(resolve => {job.stop = resolve;});
   checking = true;
   drawControl();
   let index = 0,
@@ -942,7 +951,9 @@ async function ping(ps) {
       failedTests.delete(p.id);
       pings[p.id] = 0;
       try {
-        const t = await probeServer(p);
+        let t = await Promise.race([probeServer(p),stopped]).catch(()=>-1);
+        if (!job.cancel && !(t > 0))
+          t = await Promise.race([probeServer(p,false,true),stopped]);
         if (job.cancel) { delete pings[p.id]; return; }
         pings[p.id] = t;
         if (t <= 0) failedTests.add(p.id);
@@ -1023,15 +1034,16 @@ async function chooseBest(p, skipId) {
       eligible: realityMode() ? Core.isReality : null,
       preferred: p.id,
       reserve: db.opts.reserve,
-      cleanup: () => android ? Promise.resolve() : call('cancelProbes'),
+      cleanup: () => call('cancelProbes'),
+      retrySecondary: true,
       cancelled: () => job.cancel || st !== 'off',
       ping: node => call('ping', { host: node.host, port: node.port }),
       result: (node, t) => { pings[node.id] = t; failedTests.delete(node.id); },
-      failed: node => failedTests.add(node.id),
+      failed: node => { failedTests.add(node.id); delete pings[node.id]; },
       progress: text => { job.text = text; drawControl(); },
-      probe: node => {
+      probe: (node,secondary) => {
         drawList();
-        return probeServer(node, db.opts.smart);
+        return probeServer(node, db.opts.smart, secondary);
       },
     });
     if (job.cancel || !found || st !== 'off') return;
@@ -1043,7 +1055,7 @@ async function chooseBest(p, skipId) {
     persist();
     log((realityMode() ? 'Авто · VLESS REALITY · ' : 'Автоподбор · ') + found.ms + ' мс');
     if (db.opts.reserve) log(reserveNode ? 'Подготовлен резервный сервер' : 'Доступен один проверенный сервер');
-    return found.candidate;
+    return found;
   } finally {
     selecting = null;
     redraw();
@@ -1074,15 +1086,18 @@ async function toggle(skipId) {
     return;
   }
   try {
+    let secondaryProbe = false;
     if (db.opts.smart) {
       if (!realityMode() && hasReality(currentGroup())) {
         selectReality(currentGroup());
         p = current();
       }
-      p = await chooseBest(p, skipId);
-      if (!p) return;
+      const found = await chooseBest(p, skipId);
+      if (!found) return;
+      p = found.candidate;
+      secondaryProbe = found.secondary;
     }
-    const conf = Core.config(p, { ...db.opts, android, backupProfile: db.opts.smart ? reserveNode : null });
+    const conf = Core.config(p, { ...db.opts, android, secondaryProbe, backupProfile: db.opts.smart ? reserveNode : null });
     st = 'busy';
     drawControl();
     await saving;
@@ -1125,7 +1140,7 @@ $('items').onclick = (e) => {
       autoDetails(g);
       break;
     case 'select':
-      if (selecting || switching) return notify('Сначала отмените автоподбор');
+      if (selecting || switching || pending || checking || window.installing) return notify('Дождитесь окончания операции');
       if (st !== 'off') {
         notify('Отключитесь для смены сервера');
         return;
@@ -1196,7 +1211,8 @@ $('prefs').onclick = settings;
 $('ping').onclick = () => {
   if(pingJob){
     pingJob.cancel=true;
-    if(!android)call('cancelProbes').catch(()=>{});
+    pingJob.stop(-1);
+    call('cancelProbes').catch(()=>{});
     return;
   }
   return st === 'on' ? runCheck(false) : ping(nodes());
@@ -1379,7 +1395,7 @@ function eventsDialog() {
 }
 function aboutDialog() {
   dialog(
-    'Lumo 1.5',
+    'Lumo 1.5.1',
     '<p>Клиент Xray 26.12.22 для ' +
       (android ? 'Android' : 'Windows x64') +
       '. Для подписок Lumo передаёт провайдеру модель, ОС и отдельный HWID для его домена. Исходный системный идентификатор остаётся на устройстве' +
@@ -1433,7 +1449,8 @@ $('sort').onclick = () =>
         try {
           ensureIdle();
           if (checking || pending) return;
-          const ps = nodes();
+          const strict = realityMode();
+          const ps = strict ? currentGroup().nodes.filter(Core.isReality) : nodes();
           if (!ps.length) throw Error('Нет серверов для проверки');
           if (!await ping(ps)) return;
           const best = ps
@@ -1441,7 +1458,7 @@ $('sort').onclick = () =>
             .sort((x, y) => pings[x.id] - pings[y.id])[0];
           if (best && st === 'off') {
             db.chosen = best.id;
-            db.opts.smart = false;
+            db.opts.smart = strict ? 'reality' : false;
             resetSearch();
             change();
             notify('Выбран сервер с пингом ' + pings[best.id] + ' мс');

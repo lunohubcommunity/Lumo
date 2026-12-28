@@ -20,7 +20,7 @@ using Microsoft.Web.WebView2.Core;
 class Request {
  public int id,port;
  public string op,value,host,url,mode,dns;
- public bool system;
+ public bool system,secondary;
 }
 class Lumo:Form {
  static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
@@ -55,7 +55,7 @@ class Lumo:Form {
   }
  }
  Lumo(){
-  Text="Lumo 1.5";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Text="Lumo 1.5.1";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=Color.FromArgb(20,22,27);
   StartPosition=FormStartPosition.CenterScreen;
   double ratio;
@@ -189,7 +189,7 @@ class Lumo:Form {
   var config=json.Deserialize<Dictionary<string,object>>(r.value);
   config["inbounds"]=new[]{new{tag="local",listen="127.0.0.1",port=r.port,protocol="mixed",settings=new{udp=false}}};
   var bytes=Encoding.UTF8.GetBytes(json.Serialize(config)+"\n");
-  r.mode="probe";r.system=false;r.value=null;
+  r.mode="probe";r.system=false;r.value=r.secondary?"secondary":null;
   var si=new ProcessStartInfo(Path.Combine(Root,"LumoHost.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,WorkingDirectory=Root};
   var p=new Process{StartInfo=si};
   probes.Add(p);
@@ -248,8 +248,8 @@ class Lumo:Form {
    for(int i=0;i<5;i++){
     var req=(HttpWebRequest)WebRequest.Create(u);
     req.AllowAutoRedirect=false;req.Timeout=check?7000:16000;req.ReadWriteTimeout=req.Timeout;req.KeepAlive=false;
-    req.UserAgent="Lumo/1.5 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
-    if(r.mode=="probe")req.Timeout=req.ReadWriteTimeout=5500;
+    req.UserAgent="Lumo/1.5.1 (Windows; Xray)";req.AutomaticDecompression=DecompressionMethods.Deflate|DecompressionMethods.GZip;
+    if(r.mode=="probe")req.Timeout=req.ReadWriteTimeout=4000;
     if(!check&&u.GetLeftPart(UriPartial.Authority)==origin)SubscriptionHeaders(req);
     req.Proxy=check?new WebProxy("http://127.0.0.1:"+r.port,false):null;
     using(var res=(HttpWebResponse)req.GetResponse()){

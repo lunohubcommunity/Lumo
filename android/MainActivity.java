@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
  JSONObject waitingUpdate;
  final java.util.concurrent.atomic.AtomicBoolean updating=new java.util.concurrent.atomic.AtomicBoolean();
  final ExecutorService pool=Executors.newFixedThreadPool(7);
+ final java.util.concurrent.atomic.AtomicInteger probeEpoch=new java.util.concurrent.atomic.AtomicInteger();
  final ExecutorService storage=Executors.newSingleThreadExecutor();
  static final String HOME="https://lumo.invalid/";
  static volatile MainActivity foreground;
@@ -110,14 +111,18 @@ public final class MainActivity extends Activity {
         else reply(r,load(),null);
        }catch(Exception e){reply(r,null,"Не удалось открыть хранилище профилей");}
       });break;
+     case "cancelProbes":
+      probeEpoch.incrementAndGet();reply(r,true,null);break;
      case "probe":
+      int epoch=probeEpoch.get();
       pool.execute(()->{
        try{
-        if(!"off".equals(Tunnel.state)){reply(r,-1,null);return;}
+        if(epoch!=probeEpoch.get()||!"off".equals(Tunnel.state)){reply(r,-1,null);return;}
         go.Seq.setContext(getApplicationContext());
         libv2ray.Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(),"");
-        long delay=libv2ray.Libv2ray.measureOutboundDelay(r.getString("value"),"https://www.gstatic.com/generate_204");
-        reply(r,delay<0?-1:Math.max(1,delay),null);
+        String site=r.optBoolean("secondary")?"https://cp.cloudflare.com/generate_204":"https://www.gstatic.com/generate_204";
+        long delay=libv2ray.Libv2ray.measureOutboundDelay(r.getString("value"),site);
+        reply(r,epoch!=probeEpoch.get()||delay<0?-1:Math.max(1,delay),null);
        }catch(Throwable e){reply(r,-1,null);}
       });break;
      case "ping":case "test":case "fetch":
@@ -268,7 +273,7 @@ public final class MainActivity extends Activity {
    HttpURLConnection c=(HttpURLConnection)url.openConnection(proxy);
    try{
     c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-    c.setRequestProperty("User-Agent","Lumo/1.5 (Android; Xray)");
+    c.setRequestProperty("User-Agent","Lumo/1.5.1 (Android; Xray)");
     if(!check&&origin.equalsIgnoreCase(url.getAuthority()))subscriptionHeaders(c);
     c.setConnectTimeout(check?6000:15000);c.setReadTimeout(check?6000:15000);
     int status=c.getResponseCode();

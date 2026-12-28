@@ -28,7 +28,7 @@ const Core = (() => {
       t = o.streamSettings || {},
       tls = t.tlsSettings || {},
       r = t.realitySettings || {},
-      net = t.network || 'tcp',
+      net = (t.network || 'tcp').toLowerCase(),
       v = t[net + 'Settings'] || (net === 'splithttp' && t.xhttpSettings) || {};
     return {
       type: o.protocol === 'shadowsocks' ? 'ss' : ['hysteria2','hy2'].includes(o.protocol) ? 'hysteria' : o.protocol,
@@ -42,7 +42,7 @@ const Core = (() => {
       encryption: u.encryption,
       q: {
         type: net,
-        security: t.security,
+        security: t.security?.toLowerCase(),
         sni: tls.serverName || r.serverName,
         fp: tls.fingerprint || r.fingerprint,
         pbk: r.password || r.publicKey,
@@ -158,7 +158,7 @@ const Core = (() => {
     if (p.security === 'reality' && (!q.pbk || !q.sni)) throw Error('Для REALITY нужны pbk и sni');
     return p;
   }
-  const autoName = (name) => /авто[\s-]*выбор|auto[\s-]*(select|choice)/i.test(name);
+  const autoName = (name) => /авто[\s_-]*(?:выбор|подбор)|auto[\s_-]*(?:select|choice)/i.test(name);
   const isReality = (p) => p?.type === 'vless' && ['tcp','raw'].includes(p.net) &&
     p.security === 'reality' && !!p.key && !!p.q?.sni && !!p.q?.pbk;
 
@@ -169,8 +169,8 @@ const Core = (() => {
         !(autoName(line.remarks) || line.routing?.balancers?.length)) return [line];
     const peers = line.outbounds.filter(o => {
       const t = o?.streamSettings;
-      return o?.protocol === 'vless' && t?.security === 'reality' &&
-        ['tcp','raw'].includes(t.network || 'tcp') && !o.proxySettings && !t.sockopt?.dialerProxy;
+      return o?.protocol === 'vless' && String(t?.security).toLowerCase() === 'reality' &&
+        ['tcp','raw'].includes(String(t.network || 'tcp').toLowerCase()) && !o.proxySettings && !t.sockopt?.dialerProxy;
     });
     if (!peers.length) return [line];
     return peers.map((o, i) => ({
@@ -435,7 +435,8 @@ const Core = (() => {
       if (encryptedDNS) rules[0] = {type:'field',inboundTag:['lumo-resolver'],balancerTag:'resilient'};
       rules.push({ type:'field', network:'tcp,udp', balancerTag:'resilient' });
       observatory = {
-        subjectSelector: ['proxy'], probeURL: 'https://www.gstatic.com/generate_204',
+        subjectSelector: ['proxy'], probeURL: opt.secondaryProbe
+          ? 'https://cp.cloudflare.com/generate_204' : 'https://www.gstatic.com/generate_204',
         probeInterval: '20s', enableConcurrency: true,
       };
     }
